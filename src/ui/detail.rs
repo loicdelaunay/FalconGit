@@ -1,0 +1,573 @@
+//! Right panel: commit details, comparison, or the staging area (WIP).
+
+use super::dialogs::{ConfirmAction, TabDialog};
+use super::widgets::{self, avatar, change_badge, icon};
+use super::Ctx;
+use crate::app::Action;
+use crate::git::diff::DiffSource;
+use crate::git::{ChangeKind, FileChange};
+use crate::tab::{CenterView, RepoTab, Selection};
+use egui::{Align2, CornerRadius, FontId, RichText, Sense, Ui, Vec2};
+use git2::Oid;
+
+pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
+    match tab.selection.clone() {
+        Selection::Wip => wip(tab, ui, cx),
+        Selection::Commit(oid) => commit(tab, ui, cx, oid),
+        Selection::Compare(a, b) => compare(tab, ui, cx, a, b),
+        Selection::None => {
+            ui.add_space(40.0);
+            ui.vertical_centered(|ui| {
+                ui.label(RichText::new("Select a commit to see its details").color(cx.pal.text_weak));
+            });
+        }
+    }
+}
+
+fn file_row(ui: &mut Ui, f: &FileChange, selected: bool, cx: &Ctx, tree_depth: Option<usize>, hover_btn: Option<(&str, &str)>) -> (egui::Response, bool) {
+    let pal = cx.pal;
+    let w = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 22.0), Sense::click());
+    if selected {
+        ui.painter().rect_filled(rect, CornerRadius::ZERO, pal.selection);
+    } else if resp.hovered() {
+        ui.painter().rect_filled(rect, CornerRadius::ZERO, pal.hover);
+    }
+    let indent = tree_depth.map(|d| d as f32 * 14.0).unwrap_or(0.0);
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(Vec2::new(6.0, 0.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
+    child.add_space(indent);
+    change_badge(&mut child, f.kind, &pal);
+    let name = widgets::file_name(&f.path);
+    let dir = widgets::parent_dir(&f.path);
+    let mut btn_clicked = false;
+    let btn_w = if hover_btn.is_some() { 92.0 } else { 0.0 };
+    let stats_w = if f.additions + f.deletions > 0 { 70.0 } else { 0.0 };
+    let avail = (child.available_width() - btn_w - stats_w).max(40.0);
+    let (lrect, _) = child.allocate_exact_size(Vec2::new(avail, 20.0), Sense::hover());
+    let mut job = egui::text::LayoutJob::default();
+    job.append(name, 0.0, egui::TextFormat::simple(FontId::proportional(13.0), pal.text));
+    if tree_depth.is_none() && !dir.is_empty() {
+        job.append(&format!("  {dir}"), 0.0, egui::TextFormat::simple(FontId::proportional(11.5), pal.text_weak));
+    }
+    let galley = child.fonts_mut(|f| f.layout_job(job));
+    child.painter().with_clip_rect(lrect).galley(egui::pos2(lrect.left() + 2.0, lrect.center().y - galley.size().y / 2.0), galley, pal.text);
+    if stats_w > 0.0 {
+        child.label(RichText::new(format!("+{}", f.additions)).size(11.0).color(pal.success));
+        child.label(RichText::new(format!("-{}", f.deletions)).size(11.0).color(pal.error));
+    }
+    if let Some((label, tip)) = hover_btn {
+        if resp.hovered() || child.rect_contains_pointer(rect) {
+            child.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.small_button(label).on_hover_text(tip).clicked() {
+                    btn_clicked = true;
+                }
+            });
+        }
+    }
+    let resp = resp.on_hover_text(match &f.old_path {
+        Some(o) => format!("{o} → {}", f.path),
+        None => f.path.clone(),
+    });
+    (resp, btn_clicked)
+}
+
+fn file_context_menu(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx, f: &FileChange, at: Option<Oid>, staged: Option<bool>) {
+    ui.set_min_width(220.0);
+    let full = format!("{}/{}", tab.workdir(), f.path);
+    match staged {
+        Some(false) => {
+            if ui.button("Stage file").clicked() {
+                tab.stage_files(cx.jobs, vec![f.path.clone()]);
+                ui.close();
+            }
+            if ui.button(format!("{} Discard changes", icon::TRASH)).clicked() {
+                tab.dialog = Some(TabDialog::Confirm {
+                    title: "Discard changes".into(),
+                    text: format!("Discard all changes to {}? (Ctrl+Z to undo)", f.path),
+                    action: ConfirmAction::Discard(vec![f.clone()]),
+                });
+                ui.close();
+            }
+            if ui.button("Stash file").clicked() {
+                tab.dialog = Some(TabDialog::Stash { message: String::new(), keep_index: false, paths: vec![f.path.clone()] });
+                ui.close();
+            }
+            ui.menu_button("Ignore", |ui| {
+                let name = widgets::file_name(&f.path).to_string();
+                let ext = name.rsplit_once('.').map(|x| x.1.to_string());
+                let dir = widgets::parent_dir(&f.path).to_string();
+                let mut opts = vec![(format!("Ignore '{}'", f.path), format!("/{}", f.path))];
+                if let Some(e) = ext {
+                    opts.push((format!("Ignore all '.{e}' files"), format!("*.{e}")));
+                }
+                if !dir.is_empty() {
+                    opts.push((format!("Ignore '{dir}/'"), format!("/{dir}/")));
+                }
+                for (label, pat) in opts {
+                    if ui.button(label).clicked() {
+                        tab.op(cx.jobs, "Ignore", move |r, _| {
+                            crate::git::status::ignore_pattern(r, &pat)?;
+                            Ok(crate::tab::Done::msg(format!("Added {pat} to .gitignore")))
+                        });
+                        ui.close();
+                    }
+                }
+            });
+        }
+        Some(true) => {
+            if ui.button("Unstage file").clicked() {
+                tab.unstage_files(cx.jobs, vec![f.path.clone()]);
+                ui.close();
+            }
+        }
+        None => {
+            if let Some(oid) = at {
+                if ui.button("Reset file to this commit").on_hover_text("Restores the file content of this commit into the working directory and index").clicked() {
+                    let p = f.path.clone();
+                    tab.op(cx.jobs, "Checkout file", move |r, _| {
+                        crate::git::ops::checkout_file_at(r, oid, &p)?;
+                        Ok(crate::tab::Done::msg(format!("Restored {p} from {}", &oid.to_string()[..7])))
+                    });
+                    ui.close();
+                }
+            }
+        }
+    }
+    ui.separator();
+    if ui.button(format!("{} File history", icon::HISTORY)).clicked() {
+        super::blame_view::open_history(tab, cx, f.path.clone());
+        ui.close();
+    }
+    if f.kind != ChangeKind::Deleted && ui.button(format!("{} Blame", icon::BLAME)).clicked() {
+        super::blame_view::open_blame(tab, cx, f.path.clone(), at);
+        ui.close();
+    }
+    if ui.button("Open in external editor").clicked() {
+        let editor = cx.settings.external_editor.clone();
+        let wd = tab.workdir();
+        if editor.trim().is_empty() {
+            cx.actions.push(Action::OpenInExplorer(full.clone()));
+        } else if let Err(e) = crate::git::cli::launch_template(&editor, &wd, &[("file", &full)]) {
+            cx.toasts.error(format!("Cannot launch editor: {e}"));
+        }
+        ui.close();
+    }
+    if !cx.settings.external_diff.trim().is_empty() && ui.button("Open in external diff tool").clicked() {
+        launch_external_diff(tab, cx, f, at, staged);
+        ui.close();
+    }
+    if ui.button(format!("{} Show in folder", icon::FOLDER)).clicked() {
+        let dir = std::path::Path::new(&full).parent().map(|p| p.to_string_lossy().to_string()).unwrap_or(full.clone());
+        cx.actions.push(Action::OpenInExplorer(dir));
+        ui.close();
+    }
+    if ui.button(format!("{} Copy file path", icon::COPY)).clicked() {
+        ui.ctx().copy_text(f.path.clone());
+        ui.close();
+    }
+}
+
+fn launch_external_diff(tab: &RepoTab, cx: &mut Ctx, f: &FileChange, at: Option<Oid>, staged: Option<bool>) {
+    let tmp = std::env::temp_dir().join("falcongit-diff");
+    let _ = std::fs::create_dir_all(&tmp);
+    let res = (|| -> anyhow::Result<()> {
+        let repo = git2::Repository::open(&tab.path)?;
+        let name = widgets::file_name(&f.path);
+        let (old, new): (Vec<u8>, String) = match (at, staged) {
+            (Some(oid), _) => {
+                let parent = repo.find_commit(oid)?.parent_id(0).ok();
+                let old = parent.and_then(|p| crate::git::diff::file_at(&repo, Some(p), f.old_path.as_deref().unwrap_or(&f.path)).ok()).unwrap_or_default();
+                let newc = crate::git::diff::file_at(&repo, Some(oid), &f.path).unwrap_or_default();
+                let np = tmp.join(format!("new_{name}"));
+                std::fs::write(&np, newc)?;
+                (old, np.to_string_lossy().to_string())
+            }
+            _ => {
+                let head = repo.head().ok().and_then(|h| h.target());
+                let old = head.and_then(|h| crate::git::diff::file_at(&repo, Some(h), &f.path).ok()).unwrap_or_default();
+                (old, format!("{}/{}", tab.workdir(), f.path))
+            }
+        };
+        let op = tmp.join(format!("old_{name}"));
+        std::fs::write(&op, old)?;
+        crate::git::cli::launch_template(&cx.settings.external_diff, &tab.workdir(), &[("local", &op.to_string_lossy()), ("remote", &new)])?;
+        Ok(())
+    })();
+    if let Err(e) = res {
+        cx.toasts.error(format!("External diff failed: {e}"));
+    }
+}
+
+fn is_open(tab: &RepoTab, path: &str, src: &DiffSource) -> bool {
+    matches!(&tab.view, CenterView::Diff(d) if d.path == path && &d.source == src)
+}
+
+fn file_list(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx, files: &[FileChange], src: DiffSource, at: Option<Oid>) {
+    let tree = tab.file_tree_view;
+    if tree {
+        let paths: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
+        for (depth, name, _full, leaf, idx) in widgets::path_tree(&paths) {
+            if !leaf {
+                ui.horizontal(|ui| {
+                    ui.add_space(6.0 + depth as f32 * 14.0);
+                    ui.label(RichText::new(format!("🗁 {name}")).color(cx.pal.text_weak));
+                });
+                continue;
+            }
+            let f = &files[idx];
+            let (resp, _) = file_row(ui, f, is_open(tab, &f.path, &src), cx, Some(depth), None);
+            if resp.clicked() {
+                tab.open_diff(src.clone(), f, false, cx.settings, cx.jobs);
+            }
+            let f2 = f.clone();
+            resp.context_menu(|ui| file_context_menu(tab, ui, cx, &f2, at, None));
+        }
+    } else {
+        for f in files {
+            let (resp, _) = file_row(ui, f, is_open(tab, &f.path, &src), cx, None, None);
+            if resp.clicked() {
+                tab.open_diff(src.clone(), f, false, cx.settings, cx.jobs);
+            }
+            let f2 = f.clone();
+            resp.context_menu(|ui| file_context_menu(tab, ui, cx, &f2, at, None));
+        }
+    }
+}
+
+fn commit(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx, oid: Oid) {
+    let pal = cx.pal;
+    tab.ensure_details(oid, cx.jobs);
+    let Some(d) = tab.details.get(&oid).cloned() else {
+        ui.add_space(30.0);
+        ui.vertical_centered(|ui| ui.spinner());
+        return;
+    };
+    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        egui::Frame::new().inner_margin(egui::Margin::same(10)).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("commit:").color(pal.text_weak));
+                if ui.add(egui::Label::new(RichText::new(&oid.to_string()[..10]).monospace()).sense(Sense::click())).on_hover_text("Click to copy full SHA").clicked() {
+                    ui.ctx().copy_text(oid.to_string());
+                    cx.toasts.info("SHA copied");
+                }
+                if tab.graph.stash_oids.contains(&oid) {
+                    ui.label(RichText::new("stash").color(pal.warn));
+                }
+                if d.signature.is_some() {
+                    ui.label(RichText::new(format!("{} signed", icon::LOCK)).color(pal.success)).on_hover_text(d.signature.clone().unwrap_or_default());
+                }
+            });
+            ui.add_space(6.0);
+            ui.add(egui::Label::new(RichText::new(&d.summary).size(15.0).strong()).wrap());
+            if !d.body.is_empty() {
+                ui.add_space(4.0);
+                ui.add(egui::Label::new(RichText::new(&d.body).color(pal.text)).wrap());
+            }
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                avatar(ui, 30.0, &d.author, &d.author_email);
+                ui.vertical(|ui| {
+                    ui.label(RichText::new(&d.author).strong());
+                    ui.label(RichText::new(format!("authored {}", widgets::full_time(d.author_time, d.author_offset))).size(11.0).color(pal.text_weak));
+                });
+            });
+            if d.committer_email != d.author_email || d.committer != d.author {
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    avatar(ui, 24.0, &d.committer, &d.committer_email);
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new(&d.committer).size(12.0));
+                        ui.label(RichText::new(format!("committed {}", widgets::full_time(d.committer_time, d.committer_offset))).size(11.0).color(pal.text_weak));
+                    });
+                });
+            }
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(if d.parents.len() > 1 { "parents:" } else { "parent:" }).color(pal.text_weak));
+                for p in &d.parents {
+                    if ui.link(RichText::new(&p.to_string()[..7]).monospace()).clicked() {
+                        let p = *p;
+                        tab.select_commit(p, cx.jobs);
+                        if let Some(&r) = tab.graph.index.get(&p) {
+                            tab.graph_ui.scroll_to_row = Some(r);
+                        }
+                    }
+                }
+            });
+            ui.add_space(8.0);
+            ui.separator();
+            ui.horizontal(|ui| {
+                let adds: usize = d.files.iter().map(|f| f.additions).sum();
+                let dels: usize = d.files.iter().map(|f| f.deletions).sum();
+                ui.label(RichText::new(format!("{} changed file(s)", d.files.len())).strong());
+                ui.label(RichText::new(format!("+{adds}")).color(pal.success).size(11.5));
+                ui.label(RichText::new(format!("-{dels}")).color(pal.error).size(11.5));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.selectable_label(tab.file_tree_view, "Tree").clicked() {
+                        tab.file_tree_view = true;
+                    }
+                    if ui.selectable_label(!tab.file_tree_view, "Path").clicked() {
+                        tab.file_tree_view = false;
+                    }
+                });
+            });
+        });
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let files = d.files.clone();
+        file_list(tab, ui, cx, &files, DiffSource::Commit(oid), Some(oid));
+    });
+}
+
+fn compare(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx, a: Oid, b: Oid) {
+    let pal = cx.pal;
+    egui::Frame::new().inner_margin(egui::Margin::same(10)).show(ui, |ui| {
+        ui.label(RichText::new("Comparing").strong());
+        ui.horizontal(|ui| {
+            ui.monospace(&a.to_string()[..7]);
+            ui.label("→");
+            ui.monospace(&b.to_string()[..7]);
+        });
+        ui.label(RichText::new("Ctrl/Shift+click another commit to change the comparison").size(11.0).color(pal.text_weak));
+    });
+    ui.separator();
+    match tab.compare_files.clone() {
+        Some((x, y, files)) if x == a && y == b => {
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                file_list(tab, ui, cx, &files, DiffSource::Range(a, b), None);
+            });
+        }
+        _ => {
+            ui.vertical_centered(|ui| ui.spinner());
+        }
+    }
+}
+
+fn wip(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
+    let pal = cx.pal;
+    let total_h = ui.available_height();
+    let commit_h = 230.0;
+    let lists_h = (total_h - commit_h).max(150.0);
+    let n_unstaged = tab.status.unstaged.len();
+    let n_staged = tab.status.staged.len();
+    let n_conf = tab.status.conflicted.len();
+
+    egui::Frame::new().inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(format!("{} file change(s) on", tab.status.total())).color(pal.text_weak));
+            ui.label(RichText::new(tab.head_branch().unwrap_or("detached HEAD")).strong());
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.selectable_label(tab.stage_tree_view, "Tree").clicked() {
+                    tab.stage_tree_view = true;
+                }
+                if ui.selectable_label(!tab.stage_tree_view, "Path").clicked() {
+                    tab.stage_tree_view = false;
+                }
+            });
+        });
+    });
+
+    ui.allocate_ui(Vec2::new(ui.available_width(), lists_h), |ui| {
+        egui::ScrollArea::vertical().id_salt("wip_lists").auto_shrink([false, false]).max_height(lists_h).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            if n_conf > 0 {
+                list_header(ui, &format!("{} Conflicted files ({n_conf})", icon::WARN), None, &pal);
+                let files = tab.status.conflicted.clone();
+                for f in &files {
+                    let (resp, clicked) = file_row(ui, f, matches!(&tab.view, CenterView::Merge(m) if m.path == f.path), cx, None, Some(("Resolve", "Open merge tool")));
+                    if resp.clicked() || clicked {
+                        super::merge_tool::open(tab, cx, f.path.clone());
+                    }
+                    let p = f.path.clone();
+                    resp.context_menu(|ui| {
+                        if ui.button("Open merge tool").clicked() {
+                            super::merge_tool::open(tab, cx, p.clone());
+                            ui.close();
+                        }
+                        if ui.button("Take ours (current branch)").clicked() {
+                            let p2 = p.clone();
+                            tab.op(cx.jobs, "Resolve (ours)", move |r, _| {
+                                crate::git::ops::resolve_take_side(r, &p2, true)?;
+                                Ok(crate::tab::Done::msg(format!("Resolved {p2} with ours")))
+                            });
+                            ui.close();
+                        }
+                        if ui.button("Take theirs (incoming)").clicked() {
+                            let p2 = p.clone();
+                            tab.op(cx.jobs, "Resolve (theirs)", move |r, _| {
+                                crate::git::ops::resolve_take_side(r, &p2, false)?;
+                                Ok(crate::tab::Done::msg(format!("Resolved {p2} with theirs")))
+                            });
+                            ui.close();
+                        }
+                        if ui.button("Mark as resolved (stage working copy)").clicked() {
+                            tab.stage_files(cx.jobs, vec![p.clone()]);
+                            ui.close();
+                        }
+                        if !cx.settings.external_merge.trim().is_empty() && ui.button("Open in external merge tool").clicked() {
+                            let full = format!("{}/{}", tab.workdir(), p);
+                            if let Err(e) = crate::git::cli::launch_template(&cx.settings.external_merge, &tab.workdir(), &[("merged", &full)]) {
+                                cx.toasts.error(format!("Cannot launch merge tool: {e}"));
+                            }
+                            ui.close();
+                        }
+                    });
+                }
+                ui.add_space(6.0);
+            }
+            // unstaged
+            let mut stage_all = false;
+            list_header(ui, &format!("Unstaged Files ({n_unstaged})"), Some(("Stage all changes", &mut stage_all)), &pal);
+            if stage_all {
+                tab.stage_all(cx.jobs);
+            }
+            let files = tab.status.unstaged.clone();
+            staged_list(tab, ui, cx, &files, false);
+            ui.add_space(8.0);
+            let mut unstage_all = false;
+            list_header(ui, &format!("Staged Files ({n_staged})"), Some(("Unstage all changes", &mut unstage_all)), &pal);
+            if unstage_all {
+                tab.unstage_all(cx.jobs);
+            }
+            let files = tab.status.staged.clone();
+            staged_list(tab, ui, cx, &files, true);
+        });
+    });
+
+    ui.separator();
+    commit_box(tab, ui, cx);
+}
+
+fn staged_list(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx, files: &[FileChange], staged: bool) {
+    let src = if staged { DiffSource::Staged } else { DiffSource::Unstaged };
+    let btn = if staged { ("Unstage File", "Unstage this file") } else { ("Stage File", "Stage this file") };
+    let render = |tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx, f: &FileChange, depth: Option<usize>| {
+        let (resp, clicked) = file_row(ui, f, is_open(tab, &f.path, &src), cx, depth, Some(btn));
+        if clicked {
+            if staged {
+                tab.unstage_files(cx.jobs, vec![f.path.clone()]);
+            } else {
+                tab.stage_files(cx.jobs, vec![f.path.clone()]);
+            }
+        } else if resp.clicked() {
+            tab.open_diff(src.clone(), f, staged, cx.settings, cx.jobs);
+        }
+        if resp.double_clicked() {
+            if staged {
+                tab.unstage_files(cx.jobs, vec![f.path.clone()]);
+            } else {
+                tab.stage_files(cx.jobs, vec![f.path.clone()]);
+            }
+        }
+        let f2 = f.clone();
+        resp.context_menu(|ui| file_context_menu(tab, ui, cx, &f2, None, Some(staged)));
+    };
+    if tab.stage_tree_view {
+        let paths: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
+        for (depth, name, full, leaf, idx) in widgets::path_tree(&paths) {
+            if !leaf {
+                let r = ui.horizontal(|ui| {
+                    ui.add_space(6.0 + depth as f32 * 14.0);
+                    ui.label(RichText::new(format!("🗁 {name}")).color(cx.pal.text_weak));
+                });
+                let dir_files: Vec<String> = files.iter().filter(|f| f.path.starts_with(&format!("{full}/"))).map(|f| f.path.clone()).collect();
+                r.response.interact(Sense::click()).context_menu(|ui| {
+                    if ui.button(if staged { "Unstage folder" } else { "Stage folder" }).clicked() {
+                        if staged {
+                            tab.unstage_files(cx.jobs, dir_files.clone());
+                        } else {
+                            tab.stage_files(cx.jobs, dir_files.clone());
+                        }
+                        ui.close();
+                    }
+                });
+                continue;
+            }
+            render(tab, ui, cx, &files[idx], Some(depth));
+        }
+    } else {
+        for f in files {
+            render(tab, ui, cx, f, None);
+        }
+    }
+}
+
+fn list_header(ui: &mut Ui, title: &str, button: Option<(&str, &mut bool)>, pal: &crate::theme::Palette) {
+    let w = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 26.0), Sense::hover());
+    ui.painter().rect_filled(rect, CornerRadius::ZERO, pal.panel_alt);
+    ui.painter().text(rect.left_center() + Vec2::new(10.0, 0.0), Align2::LEFT_CENTER, title, FontId::proportional(12.5), pal.text);
+    if let Some((label, clicked)) = button {
+        let br = egui::Rect::from_min_size(rect.right_top() - Vec2::new(140.0, -3.0), Vec2::new(134.0, 20.0));
+        let resp = ui.put(br, egui::Button::new(RichText::new(label).size(11.0)).small());
+        if resp.clicked() {
+            *clicked = true;
+        }
+    }
+}
+
+fn commit_box(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
+    let pal = cx.pal;
+    egui::Frame::new().inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Commit").strong());
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let had = tab.amend;
+                if ui.checkbox(&mut tab.amend, "Amend").on_hover_text("Amend the previous commit").changed() && tab.amend && !had && tab.commit_summary.is_empty() {
+                    tab.prefill_amend();
+                }
+            });
+        });
+        let limit = cx.settings.commit_summary_limit;
+        let len = tab.commit_summary.chars().count();
+        let resp = ui.add(
+            egui::TextEdit::singleline(&mut tab.commit_summary)
+                .id(egui::Id::new("commit_summary"))
+                .hint_text("Summary")
+                .desired_width(ui.available_width() - 40.0)
+                .char_limit(1000),
+        );
+        let rect = resp.rect;
+        let color = if len > limit { pal.error } else { pal.text_weak };
+        ui.painter().text(rect.right_center() + Vec2::new(18.0, 0.0), Align2::CENTER_CENTER, format!("{}", limit as i64 - len as i64), FontId::proportional(11.0), color);
+        ui.add(
+            egui::TextEdit::multiline(&mut tab.commit_body)
+                .hint_text("Description")
+                .desired_rows(4)
+                .desired_width(ui.available_width()),
+        );
+        let cmd_enter = ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter));
+        let n = tab.status.staged.len();
+        let state_active = tab.info.as_ref().map(|i| i.state != crate::git::RepoOpState::Clean).unwrap_or(false);
+        let can = (!tab.commit_summary.trim().is_empty()) && (n > 0 || tab.amend || state_active) && tab.status.conflicted.is_empty();
+        let label = if tab.amend {
+            "Amend previous commit".to_string()
+        } else if n == 0 {
+            "Stage files to commit".to_string()
+        } else {
+            format!("Commit changes to {n} file{}", if n == 1 { "" } else { "s" })
+        };
+        ui.add_space(4.0);
+        let btn = egui::Button::new(RichText::new(label).strong().color(if can { egui::Color32::WHITE } else { pal.text_weak }))
+            .fill(if can { pal.accent } else { pal.panel_alt })
+            .min_size(Vec2::new(ui.available_width(), 30.0));
+        if (ui.add_enabled(can, btn).on_hover_text("Ctrl+Enter").clicked() || (cmd_enter && can)) && !tab.is_busy() {
+            tab.commit(cx.jobs, cx.settings);
+        }
+        if n == 0 && !tab.status.unstaged.is_empty() && !tab.amend {
+            ui.add_space(2.0);
+            if ui.add(egui::Button::new("Stage all & commit").min_size(Vec2::new(ui.available_width(), 22.0))).clicked() && !tab.commit_summary.trim().is_empty() {
+                tab.stage_all(cx.jobs);
+                tab.commit(cx.jobs, cx.settings);
+            }
+        }
+        if cx.settings.identity_for(&tab.path).is_none() {
+            if let Ok(r) = git2::Repository::open(&tab.path) {
+                if r.signature().is_err() {
+                    ui.label(RichText::new("⚠ No Git identity: set a name and e-mail in Preferences > Profiles").color(pal.warn).size(11.0));
+                }
+            }
+        }
+        let _ = Some(Selection::Wip);
+    });
+}

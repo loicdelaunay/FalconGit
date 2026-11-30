@@ -225,7 +225,7 @@ pub fn commit_details(repo: &Repository, oid: Oid) -> Result<CommitDetails> {
     let body = it.next().unwrap_or_default().trim().to_string();
     let a = c.author();
     let cm = c.committer();
-    let signature = repo.extract_signature(&oid, None).ok().map(|(s, _)| String::from_utf8_lossy(&s).to_string());
+    let signature = repo.extract_signature(&oid, None).ok().map(|(s, _)| String::from_utf8_lossy(&s).to_string()).filter(|s| !s.trim().is_empty());
     Ok(CommitDetails {
         oid,
         parents: c.parent_ids().collect(),

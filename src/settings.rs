@@ -1,0 +1,423 @@
+//! Persistent user settings (JSON in the platform config directory).
+
+use crate::git::remote::{HostCredential, NetConfig};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum ThemeChoice {
+    #[default]
+    Dark,
+    Light,
+    System,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum DiffMode {
+    #[default]
+    Hunk,
+    Inline,
+    Split,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum DateStyle {
+    #[default]
+    Relative,
+    Absolute,
+    Iso,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default, PartialEq)]
+#[serde(default)]
+pub struct Profile {
+    pub name: String,
+    pub author_name: String,
+    pub author_email: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct SshSettings {
+    pub use_agent: bool,
+    pub private_key: String,
+    pub public_key: String,
+}
+
+impl Default for SshSettings {
+    fn default() -> Self {
+        Self { use_agent: true, private_key: String::new(), public_key: String::new() }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default, PartialEq)]
+#[serde(default)]
+pub struct SigningSettings {
+    pub enabled: bool,
+    /// "openpgp" or "ssh"
+    pub format: String,
+    pub program: String,
+    pub key: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Hash)]
+pub enum Provider {
+    GitHub,
+    GitHubEnterprise,
+    GitLab,
+    GitLabSelfHosted,
+    Bitbucket,
+    BitbucketServer,
+    AzureDevOps,
+    Jira,
+    Trello,
+}
+
+impl Provider {
+    pub const ALL: [Provider; 9] = [
+        Provider::GitHub,
+        Provider::GitHubEnterprise,
+        Provider::GitLab,
+        Provider::GitLabSelfHosted,
+        Provider::Bitbucket,
+        Provider::BitbucketServer,
+        Provider::AzureDevOps,
+        Provider::Jira,
+        Provider::Trello,
+    ];
+    pub fn label(&self) -> &'static str {
+        match self {
+            Provider::GitHub => "GitHub",
+            Provider::GitHubEnterprise => "GitHub Enterprise",
+            Provider::GitLab => "GitLab",
+            Provider::GitLabSelfHosted => "GitLab Self-Managed",
+            Provider::Bitbucket => "Bitbucket",
+            Provider::BitbucketServer => "Bitbucket Server / Data Center",
+            Provider::AzureDevOps => "Azure DevOps",
+            Provider::Jira => "Jira",
+            Provider::Trello => "Trello",
+        }
+    }
+    pub fn needs_host(&self) -> bool {
+        matches!(
+            self,
+            Provider::GitHubEnterprise | Provider::GitLabSelfHosted | Provider::BitbucketServer | Provider::Jira
+        )
+    }
+    pub fn default_host(&self) -> &'static str {
+        match self {
+            Provider::GitHub => "github.com",
+            Provider::GitLab => "gitlab.com",
+            Provider::Bitbucket => "bitbucket.org",
+            Provider::AzureDevOps => "dev.azure.com",
+            Provider::Trello => "trello.com",
+            _ => "",
+        }
+    }
+    pub fn is_issue_tracker_only(&self) -> bool {
+        matches!(self, Provider::Jira | Provider::Trello)
+    }
+    pub fn token_help(&self) -> &'static str {
+        match self {
+            Provider::GitHub | Provider::GitHubEnterprise => {
+                "Personal access token (classic) with scopes: repo, read:org, admin:public_key, workflow"
+            }
+            Provider::GitLab | Provider::GitLabSelfHosted => "Personal access token with scopes: api, read_user, write_repository",
+            Provider::Bitbucket => "Username + App password / API token (Repositories, Pull requests, Issues, Account: read/write)",
+            Provider::BitbucketServer => "HTTP access token (project/repository read & write)",
+            Provider::AzureDevOps => "Organization name + Personal access token (Code: read & write, Work items: read & write)",
+            Provider::Jira => "Jira Cloud: e-mail + API token. Jira Server/DC: leave e-mail empty and use a personal access token",
+            Provider::Trello => "API key (in 'Username') + token",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Account {
+    pub provider: Provider,
+    /// host or base URL (e.g. github.mycorp.com, https://jira.mycorp.com)
+    pub host: String,
+    /// username / e-mail / organization depending on the provider
+    pub username: String,
+    pub token: String,
+    /// display name returned by the provider after connecting
+    pub display_name: String,
+}
+
+impl Default for Account {
+    fn default() -> Self {
+        Self { provider: Provider::GitHub, host: String::new(), username: String::new(), token: String::new(), display_name: String::new() }
+    }
+}
+
+impl Account {
+    pub fn effective_host(&self) -> String {
+        if self.host.trim().is_empty() {
+            self.provider.default_host().to_string()
+        } else {
+            self.host
+                .trim()
+                .trim_start_matches("https://")
+                .trim_start_matches("http://")
+                .trim_end_matches('/')
+                .to_string()
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default, PartialEq)]
+#[serde(default)]
+pub struct RepoSettings {
+    pub hidden_refs: Vec<String>,
+    pub solo_refs: Vec<String>,
+    pub profile: Option<usize>,
+    pub issue_account: Option<usize>,
+    pub jira_project: String,
+    pub trello_board: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ColumnSettings {
+    pub refs_width: f32,
+    pub graph_width: f32,
+    pub author_width: f32,
+    pub date_width: f32,
+    pub sha_width: f32,
+    pub show_refs: bool,
+    pub show_graph: bool,
+    pub show_author: bool,
+    pub show_date: bool,
+    pub show_sha: bool,
+}
+
+impl Default for ColumnSettings {
+    fn default() -> Self {
+        Self {
+            refs_width: 190.0,
+            graph_width: 160.0,
+            author_width: 130.0,
+            date_width: 120.0,
+            sha_width: 70.0,
+            show_refs: true,
+            show_graph: true,
+            show_author: true,
+            show_date: true,
+            show_sha: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Settings {
+    pub theme: ThemeChoice,
+    pub zoom: f32,
+    pub recent_repos: Vec<String>,
+    pub open_tabs: Vec<String>,
+    pub active_tab: usize,
+    pub default_clone_dir: String,
+    pub auto_fetch_minutes: u32,
+    pub prune_on_fetch: bool,
+    pub max_commits: usize,
+    pub show_remote_branches: bool,
+    pub show_tags: bool,
+    pub show_stashes: bool,
+    pub date_style: DateStyle,
+    pub diff_mode: DiffMode,
+    pub diff_context: u32,
+    pub tab_size: usize,
+    pub word_wrap: bool,
+    pub show_avatars: bool,
+    pub profiles: Vec<Profile>,
+    pub active_profile: usize,
+    pub ssh: SshSettings,
+    pub use_system_git: bool,
+    pub signing: SigningSettings,
+    pub external_editor: String,
+    pub external_diff: String,
+    pub external_merge: String,
+    pub terminal_command: String,
+    pub columns: ColumnSettings,
+    pub accounts: Vec<Account>,
+    pub saved_credentials: Vec<SavedCredential>,
+    pub per_repo: HashMap<String, RepoSettings>,
+    pub sidebar_open: bool,
+    pub detail_open: bool,
+    pub commit_summary_limit: usize,
+    pub confirm_dangerous: bool,
+    pub stash_include_untracked: bool,
+    pub auto_stash_on_checkout: bool,
+    pub watch_filesystem: bool,
+    pub terminal_shell: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default, PartialEq)]
+#[serde(default)]
+pub struct SavedCredential {
+    pub host: String,
+    pub username: String,
+    pub password: String,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        let clone_dir = crate::git::remote::home_dir().join("Documents").join("GitHub");
+        Self {
+            theme: ThemeChoice::Dark,
+            zoom: 1.0,
+            recent_repos: Vec::new(),
+            open_tabs: Vec::new(),
+            active_tab: 0,
+            default_clone_dir: clone_dir.to_string_lossy().replace('\\', "/"),
+            auto_fetch_minutes: 1,
+            prune_on_fetch: false,
+            max_commits: 20_000,
+            show_remote_branches: true,
+            show_tags: true,
+            show_stashes: true,
+            date_style: DateStyle::Relative,
+            diff_mode: DiffMode::Hunk,
+            diff_context: 3,
+            tab_size: 4,
+            word_wrap: false,
+            show_avatars: true,
+            profiles: vec![Profile { name: "Default".into(), ..Default::default() }],
+            active_profile: 0,
+            ssh: SshSettings::default(),
+            use_system_git: false,
+            signing: SigningSettings { format: "openpgp".into(), ..Default::default() },
+            external_editor: String::new(),
+            external_diff: String::new(),
+            external_merge: String::new(),
+            terminal_command: String::new(),
+            columns: ColumnSettings::default(),
+            accounts: Vec::new(),
+            saved_credentials: Vec::new(),
+            per_repo: HashMap::new(),
+            sidebar_open: true,
+            detail_open: true,
+            commit_summary_limit: 72,
+            confirm_dangerous: true,
+            stash_include_untracked: true,
+            auto_stash_on_checkout: false,
+            watch_filesystem: true,
+            terminal_shell: String::new(),
+        }
+    }
+}
+
+pub fn config_dir() -> PathBuf {
+    directories::ProjectDirs::from("dev", "FalconGit", "FalconGit")
+        .map(|d| d.config_dir().to_path_buf())
+        .unwrap_or_else(|| PathBuf::from(".falcongit"))
+}
+
+fn settings_path() -> PathBuf {
+    config_dir().join("settings.json")
+}
+
+impl Settings {
+    pub fn load() -> Self {
+        let p = settings_path();
+        match std::fs::read_to_string(&p) {
+            Ok(s) => {
+                let mut st: Settings = serde_json::from_str(&s).unwrap_or_default();
+                crate::secrets::decrypt_settings(&mut st);
+                if st.profiles.is_empty() {
+                    st.profiles.push(Profile { name: "Default".into(), ..Default::default() });
+                }
+                st.zoom = st.zoom.clamp(0.5, 3.0);
+                st
+            }
+            Err(_) => Settings::default(),
+        }
+    }
+
+    pub fn save(&self) {
+        let dir = config_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        let mut copy = self.clone();
+        crate::secrets::encrypt_settings(&mut copy);
+        if let Ok(s) = serde_json::to_string_pretty(&copy) {
+            let p = settings_path();
+            let tmp = p.with_extension("json.tmp");
+            if std::fs::write(&tmp, s).is_ok() {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+                }
+                let _ = std::fs::rename(&tmp, &p);
+            }
+        }
+    }
+
+    pub fn add_recent(&mut self, path: &str) {
+        self.recent_repos.retain(|p| p != path);
+        self.recent_repos.insert(0, path.to_string());
+        self.recent_repos.truncate(30);
+    }
+
+    pub fn repo(&mut self, path: &str) -> &mut RepoSettings {
+        self.per_repo.entry(path.to_string()).or_default()
+    }
+
+    pub fn identity_for(&self, path: &str) -> Option<(String, String)> {
+        let idx = self.per_repo.get(path).and_then(|r| r.profile).unwrap_or(self.active_profile);
+        let p = self.profiles.get(idx)?;
+        if p.author_name.trim().is_empty() || p.author_email.trim().is_empty() {
+            None
+        } else {
+            Some((p.author_name.clone(), p.author_email.clone()))
+        }
+    }
+
+    pub fn net_config(&self) -> NetConfig {
+        let mut credentials = Vec::new();
+        for c in &self.saved_credentials {
+            credentials.push(HostCredential { host: c.host.clone(), username: c.username.clone(), secret: c.password.clone() });
+        }
+        for a in &self.accounts {
+            if a.token.is_empty() {
+                continue;
+            }
+            let host = a.effective_host();
+            let host = host.split('/').next().unwrap_or_default().to_string();
+            let username = match a.provider {
+                Provider::GitHub | Provider::GitHubEnterprise => "x-access-token".to_string(),
+                Provider::GitLab | Provider::GitLabSelfHosted => "oauth2".to_string(),
+                Provider::Bitbucket => {
+                    if a.username.is_empty() { "x-token-auth".to_string() } else { a.username.clone() }
+                }
+                Provider::BitbucketServer => a.username.clone(),
+                Provider::AzureDevOps => "pat".to_string(),
+                _ => continue,
+            };
+            credentials.push(HostCredential { host: host.clone(), username, secret: a.token.clone() });
+            if a.provider == Provider::AzureDevOps {
+                credentials.push(HostCredential { host: "ssh.dev.azure.com".into(), username: "pat".into(), secret: a.token.clone() });
+            }
+        }
+        NetConfig {
+            ssh_private_key: self.ssh.private_key.clone(),
+            ssh_public_key: self.ssh.public_key.clone(),
+            use_agent: self.ssh.use_agent,
+            use_system_git: self.use_system_git,
+            credentials,
+        }
+    }
+
+    pub fn sign_config(&self) -> Option<crate::git::ops::SignConfig> {
+        if !self.signing.enabled {
+            return None;
+        }
+        Some(crate::git::ops::SignConfig {
+            format: if self.signing.format.is_empty() { "openpgp".into() } else { self.signing.format.clone() },
+            program: self.signing.program.clone(),
+            key: self.signing.key.clone(),
+        })
+    }
+}

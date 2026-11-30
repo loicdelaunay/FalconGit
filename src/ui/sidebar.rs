@@ -1,0 +1,329 @@
+//! Left panel: local/remote branches, pull requests, issues, tags, stashes, submodules, worktrees.
+
+use super::dialogs::TabDialog;
+use super::widgets::{icon, section_header};
+use super::Ctx;
+use crate::git::ops::FlowKind;
+use crate::git::BranchInfo;
+use crate::tab::RepoTab;
+use crate::theme::Palette;
+use egui::{Align2, CornerRadius, FontId, RichText, Sense, Ui, Vec2};
+
+const ROW_H: f32 = 22.0;
+
+pub fn flow_kind_of(tab: &RepoTab, branch: &str) -> Option<FlowKind> {
+    let f = tab.info.as_ref()?.gitflow.as_ref()?;
+    if branch.starts_with(&f.feature) {
+        Some(FlowKind::Feature)
+    } else if branch.starts_with(&f.release) {
+        Some(FlowKind::Release)
+    } else if branch.starts_with(&f.hotfix) {
+        Some(FlowKind::Hotfix)
+    } else {
+        None
+    }
+}
+
+struct RowOut {
+    clicked: bool,
+    double: bool,
+    resp: egui::Response,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn row(ui: &mut Ui, depth: usize, icon_s: &str, text: &str, right: &str, selected: bool, bold: bool, pal: &Palette, weak: bool) -> RowOut {
+    let w = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, ROW_H), Sense::click());
+    if selected {
+        ui.painter().rect_filled(rect, CornerRadius::ZERO, pal.selection);
+    } else if resp.hovered() {
+        ui.painter().rect_filled(rect, CornerRadius::ZERO, pal.hover);
+    }
+    let x = rect.left() + 14.0 + depth as f32 * 14.0;
+    let color = if weak { pal.text_weak } else { pal.text };
+    ui.painter().text(egui::pos2(x, rect.center().y), Align2::LEFT_CENTER, icon_s, FontId::proportional(12.0), pal.text_weak);
+    let right_w = if right.is_empty() { 0.0 } else { 8.0 + right.len() as f32 * 6.5 };
+    let text_rect = egui::Rect::from_min_max(egui::pos2(x + 20.0, rect.top()), egui::pos2(rect.right() - 6.0 - right_w, rect.bottom()));
+    let font = FontId::proportional(13.0);
+    let galley = ui.fonts_mut(|f| f.layout_no_wrap(text.to_string(), font, color));
+    let gy = rect.center().y - galley.size().y / 2.0;
+    let over = galley.size().x > text_rect.width();
+    ui.painter().with_clip_rect(text_rect).galley(egui::pos2(text_rect.left(), gy), galley, color);
+    if bold {
+        // underline-ish marker for HEAD
+        ui.painter().circle_filled(egui::pos2(rect.left() + 6.0, rect.center().y), 2.5, pal.accent);
+    }
+    if !right.is_empty() {
+        ui.painter().text(rect.right_center() - Vec2::new(8.0, 0.0), Align2::RIGHT_CENTER, right, FontId::proportional(11.0), pal.text_weak);
+    }
+    let resp = if over { resp.on_hover_text(text) } else { resp };
+    RowOut { clicked: resp.clicked(), double: resp.double_clicked(), resp }
+}
+
+fn section(tab: &mut RepoTab, ui: &mut Ui, key: &str, title: &str, count: usize, pal: &Palette, add: Option<&str>) -> (bool, bool) {
+    let collapsed = tab.sidebar.collapsed.contains(key);
+    let r = section_header(ui, title, count, collapsed, pal);
+    let mut add_clicked = false;
+    if let Some(tip) = add {
+        let br = egui::Rect::from_center_size(r.rect.right_center() - Vec2::new(34.0, 0.0), Vec2::new(18.0, 18.0));
+        let b = ui.interact(br, ui.id().with(("sec_add", key)), Sense::click()).on_hover_text(tip);
+        let c = if b.hovered() { pal.accent } else { pal.text_weak };
+        ui.painter().text(br.center(), Align2::CENTER_CENTER, "＋", FontId::proportional(14.0), c);
+        add_clicked = b.clicked();
+    }
+    if r.clicked() && !add_clicked {
+        if collapsed {
+            tab.sidebar.collapsed.remove(key);
+        } else {
+            tab.sidebar.collapsed.insert(key.to_string());
+        }
+    }
+    (!collapsed, add_clicked)
+}
+
+pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
+    let pal = cx.pal;
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        ui.add_space(6.0);
+        ui.add(
+            egui::TextEdit::singleline(&mut tab.sidebar.filter)
+                .hint_text(format!("{} Filter", icon::SEARCH))
+                .desired_width(ui.available_width() - 8.0),
+        );
+    });
+    ui.add_space(4.0);
+    let Some(info) = tab.info.clone() else {
+        ui.add_space(20.0);
+        ui.vertical_centered(|ui| ui.spinner());
+        return;
+    };
+    let filter = tab.sidebar.filter.to_lowercase();
+    let matches = |s: &str| filter.is_empty() || s.to_lowercase().contains(&filter);
+    let selected_oid = match tab.selection {
+        crate::tab::Selection::Commit(o) => Some(o),
+        _ => None,
+    };
+
+    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        // ------------------------------------------------------------- LOCAL
+        let locals: Vec<BranchInfo> = info.local.iter().filter(|b| matches(&b.name)).cloned().collect();
+        let (open, add) = section(tab, ui, "local", &format!("{}  LOCAL", icon::COMPUTER), info.local.len(), &pal, Some("Create branch"));
+        if add {
+            if let Some(oid) = info.head_oid {
+                tab.dialog = Some(TabDialog::CreateBranch { at: oid, name: String::new(), checkout: true });
+            }
+        }
+        if open {
+            branch_tree(tab, ui, cx, &locals, true, selected_oid);
+        }
+        // ------------------------------------------------------------- REMOTE
+        let (open, add) = section(tab, ui, "remote", &format!("{}  REMOTE", icon::CLOUD), info.remotes.len(), &pal, Some("Add remote"));
+        if add {
+            tab.dialog = Some(TabDialog::AddRemote { name: String::new(), url: String::new(), push_url: String::new() });
+        }
+        if open {
+            for r in &info.remotes {
+                let key = format!("remote:{}", r.name);
+                let collapsed = tab.sidebar.collapsed.contains(&key);
+                let branches: Vec<BranchInfo> = info
+                    .remote_branches
+                    .iter()
+                    .filter(|b| b.remote.as_deref() == Some(r.name.as_str()) && matches(&b.name))
+                    .cloned()
+                    .collect();
+                let arrow = if collapsed { "⏵" } else { "⏷" };
+                let out = row(ui, 0, arrow, &r.name, &branches.len().to_string(), false, false, &pal, false);
+                if out.clicked {
+                    if collapsed {
+                        tab.sidebar.collapsed.remove(&key);
+                    } else {
+                        tab.sidebar.collapsed.insert(key.clone());
+                    }
+                }
+                let name = r.name.clone();
+                out.resp.on_hover_text(&r.url).context_menu(|ui| super::menus::remote_menu(tab, ui, cx, &name));
+                if !collapsed {
+                    branch_tree(tab, ui, cx, &branches, false, selected_oid);
+                }
+            }
+        }
+        // ------------------------------------------------- PRs and issues
+        super::integrations_ui::sidebar_sections(tab, ui, cx);
+        // ------------------------------------------------------------- TAGS
+        let tags: Vec<_> = info.tags.iter().filter(|t| matches(&t.name)).cloned().collect();
+        let (open, add) = section(tab, ui, "tags", &format!("{}  TAGS", icon::TAG), info.tags.len(), &pal, Some("Create tag at HEAD"));
+        if add {
+            if let Some(oid) = info.head_oid {
+                tab.dialog = Some(TabDialog::CreateTag { at: oid, name: String::new(), message: String::new(), push: false });
+            }
+        }
+        if open {
+            for t in tags.iter().take(500) {
+                let sel = selected_oid == Some(t.target);
+                let out = row(ui, 0, icon::TAG, &t.name, "", sel, false, &pal, false);
+                if out.clicked {
+                    tab.select_commit(t.target, cx.jobs);
+                    scroll_to(tab, t.target);
+                }
+                if out.double {
+                    tab.checkout_commit(cx.jobs, t.target);
+                }
+                let name = t.name.clone();
+                out.resp.context_menu(|ui| super::menus::tag_menu(tab, ui, cx, &name));
+            }
+        }
+        // ------------------------------------------------------------- STASHES
+        if section(tab, ui, "stashes", &format!("{}  STASHES", icon::STASH), info.stashes.len(), &pal, None).0 {
+            for s in info.stashes.iter().filter(|s| matches(&s.message)) {
+                let sel = selected_oid == Some(s.oid);
+                let out = row(ui, 0, icon::STASH, &s.message, "", sel, false, &pal, false);
+                if out.clicked {
+                    tab.select_commit(s.oid, cx.jobs);
+                    scroll_to(tab, s.oid);
+                }
+                if out.double {
+                    tab.stash_apply(cx.jobs, s.index, false);
+                }
+                let (idx, msg) = (s.index, s.message.clone());
+                out.resp.context_menu(|ui| super::menus::stash_menu(tab, ui, cx, idx, &msg));
+            }
+        }
+        // ------------------------------------------------------------- SUBMODULES
+        if !info.submodules.is_empty() && section(tab, ui, "submodules", &format!("{}  SUBMODULES", icon::SUBMODULE), info.submodules.len(), &pal, None).0 {
+            for s in info.submodules.iter().filter(|s| matches(&s.name)) {
+                let right = if !s.initialized { "not init" } else if s.head != s.workdir_head { "modified" } else { "" };
+                let out = row(ui, 0, icon::SUBMODULE, &s.path, right, false, false, &pal, !s.initialized);
+                if out.double {
+                    cx.actions.push(crate::app::Action::OpenRepo(format!("{}/{}", tab.workdir(), s.path)));
+                }
+                let (n, p) = (s.name.clone(), s.path.clone());
+                out.resp.on_hover_text(&s.url).context_menu(|ui| super::menus::submodule_menu(tab, ui, cx, &n, &p));
+            }
+        }
+        // ------------------------------------------------------------- WORKTREES
+        if info.worktrees.len() > 1 || !tab.sidebar.collapsed.contains("worktrees-hide") {
+            let (open, add) = section(tab, ui, "worktrees", &format!("{}  WORKTREES", icon::WORKTREE), info.worktrees.len(), &pal, Some("Add worktree"));
+            if add {
+                tab.dialog = Some(TabDialog::AddWorktree { name: String::new(), path: String::new(), branch: String::new() });
+            }
+            if open {
+                for w in &info.worktrees {
+                    let current = crate::git::repo::normalize_path(&w.path) == tab.workdir();
+                    let right = if w.locked { "locked" } else if !w.valid { "missing" } else { "" };
+                    let out = row(ui, 0, icon::WORKTREE, &w.name, right, current, current, &pal, false);
+                    if out.double && !current {
+                        cx.actions.push(crate::app::Action::OpenRepo(w.path.clone()));
+                    }
+                    let (n, p, m) = (w.name.clone(), w.path.clone(), w.is_main);
+                    out.resp.on_hover_text(&w.path).context_menu(|ui| super::menus::worktree_menu(tab, ui, cx, &n, &p, m));
+                }
+            }
+        }
+        // ------------------------------------------------------------- GIT FLOW
+        if let Some(flow) = &info.gitflow {
+            if section(tab, ui, "gitflow", "⑂  GIT FLOW", 0, &pal, None).0 {
+                ui.spacing_mut().item_spacing.y = 4.0;
+                ui.horizontal_wrapped(|ui| {
+                    ui.add_space(12.0);
+                    for k in [FlowKind::Feature, FlowKind::Release, FlowKind::Hotfix] {
+                        if ui.small_button(format!("Start {}", k.label())).clicked() {
+                            tab.dialog = Some(TabDialog::GitFlowStart { kind: k, name: String::new() });
+                        }
+                    }
+                });
+                ui.label(RichText::new(format!("   master: {}   develop: {}", flow.master, flow.develop)).size(11.0).color(pal.text_weak));
+                ui.spacing_mut().item_spacing.y = 0.0;
+            }
+        }
+        ui.add_space(20.0);
+    });
+}
+
+fn scroll_to(tab: &mut RepoTab, oid: git2::Oid) {
+    if let Some(&row) = tab.graph.index.get(&oid) {
+        tab.graph_ui.scroll_to_row = Some(row);
+    }
+}
+
+/// Renders branches grouped by their `/`-separated folders.
+fn branch_tree(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx, branches: &[BranchInfo], local: bool, selected_oid: Option<git2::Oid>) {
+    let pal = cx.pal;
+    let names: Vec<String> = branches
+        .iter()
+        .map(|b| if local { b.name.clone() } else { b.name.split_once('/').map(|x| x.1.to_string()).unwrap_or(b.name.clone()) })
+        .collect();
+    let refs: Vec<&str> = names.iter().map(|s| s.as_str()).collect();
+    let tree = super::widgets::path_tree(&refs);
+    let prefix = if local { "lf:" } else { "rf:" };
+    let mut skip_depth: Option<usize> = None;
+    let rs = cx.settings.per_repo.get(&tab.path).cloned().unwrap_or_default();
+    for (depth, name, full, leaf, idx) in tree {
+        if let Some(d) = skip_depth {
+            if depth > d {
+                continue;
+            }
+            skip_depth = None;
+        }
+        let base_depth = if local { 0 } else { 1 };
+        if !leaf {
+            let key = format!("{prefix}{}{full}", if local { "" } else { branches.first().and_then(|b| b.remote.as_deref()).unwrap_or("") });
+            let collapsed = tab.sidebar.collapsed.contains(&key);
+            let out = row(ui, depth + base_depth, if collapsed { "🗀" } else { "🗁" }, &name, "", false, false, &pal, false);
+            if out.clicked {
+                if collapsed {
+                    tab.sidebar.collapsed.remove(&key);
+                } else {
+                    tab.sidebar.collapsed.insert(key);
+                }
+            }
+            if collapsed {
+                skip_depth = Some(depth);
+            }
+            continue;
+        }
+        let b = &branches[idx];
+        let mut right = String::new();
+        if b.ahead > 0 {
+            right.push_str(&format!("↑{} ", b.ahead));
+        }
+        if b.behind > 0 {
+            right.push_str(&format!("↓{}", b.behind));
+        }
+        if b.upstream_gone {
+            right.push_str("gone");
+        }
+        let hidden = rs.hidden_refs.contains(&b.full_name);
+        let ic = if b.is_head { icon::CHECK } else if local { "⑂" } else { icon::CLOUD };
+        let sel = selected_oid.is_some() && b.oid == selected_oid;
+        let out = row(ui, depth + base_depth, ic, &name, right.trim(), sel, b.is_head, &pal, hidden);
+        if out.clicked {
+            if let Some(oid) = b.oid {
+                tab.select_commit(oid, cx.jobs);
+                scroll_to(tab, oid);
+            }
+        }
+        if out.double {
+            if local {
+                if !b.is_head {
+                    tab.checkout_branch(cx.jobs, b.name.clone(), cx.settings.auto_stash_on_checkout);
+                }
+            } else {
+                tab.checkout_remote(cx.jobs, b.name.clone(), None);
+            }
+        }
+        let tip = match (&b.upstream, local) {
+            (Some(u), true) => format!("{} → {}{}", b.name, u, if b.upstream_gone { " (gone)" } else { "" }),
+            _ => b.name.clone(),
+        };
+        let bname = b.name.clone();
+        out.resp.on_hover_text(tip).context_menu(|ui| {
+            if local {
+                super::menus::local_branch_menu(tab, ui, cx, &bname)
+            } else {
+                super::menus::remote_branch_menu(tab, ui, cx, &bname)
+            }
+        });
+    }
+}

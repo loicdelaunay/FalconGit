@@ -25,6 +25,8 @@ base64 = "0.22"
 url = "2"
 open = "5"
 notify = "8"
+portable-pty = "0.9"
+vt100 = "0.16"
 
 [target.'cfg(unix)'.dependencies]
 git2 = { version = "0.21", default-features = false, features = ["vendored-openssl"] }
@@ -41,3 +43,6 @@ opt-level = 1
 
 [profile.dev.package."*"]
 opt-level = 2
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
