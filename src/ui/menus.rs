@@ -24,7 +24,7 @@ fn hide_solo(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx, full: &str) {
         ui.close();
     }
     let rs = cx.settings.repo(&tab.path);
-    if ui.button(if solo { "◎ Un-solo" } else { "◉ Solo" }).on_hover_text("Show only soloed branches in the graph").clicked() {
+    if ui.button(if solo { "\u{e836} Un-solo" } else { "\u{e837} Solo" }).on_hover_text("Show only soloed branches in the graph").clicked() {
         if solo {
             rs.solo_refs.retain(|r| r != full);
         } else {

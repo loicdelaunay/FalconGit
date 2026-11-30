@@ -6,42 +6,70 @@ use crate::settings::DateStyle;
 use crate::theme::{self, Palette};
 use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
 
+#[allow(dead_code)]
 pub mod icon {
-    pub const UNDO: &str = "⟲";
-    pub const REDO: &str = "⟳";
-    pub const PULL: &str = "⬇";
-    pub const PUSH: &str = "⬆";
-    pub const BRANCH: &str = "🌿";
-    pub const STASH: &str = "📥";
-    pub const POP: &str = "📤";
-    pub const TERMINAL: &str = "🖥";
-    pub const SEARCH: &str = "🔍";
-    pub const SETTINGS: &str = "⛭";
-    pub const FOLDER: &str = "🗁";
-    pub const COMPUTER: &str = "💻";
-    pub const CLOUD: &str = "☁";
-    pub const TAG: &str = "🏷";
-    pub const CHECK: &str = "✔";
-    pub const CROSS: &str = "✖";
-    pub const PLUS: &str = "➕";
-    pub const MINUS: &str = "➖";
-    pub const FETCH: &str = "🔄";
-    pub const PR: &str = "⤴";
-    pub const ISSUE: &str = "⊙";
-    pub const SUBMODULE: &str = "📦";
-    pub const WORKTREE: &str = "🌲";
-    pub const WARN: &str = "⚠";
-    pub const INFO: &str = "ℹ";
-    pub const COPY: &str = "📋";
-    pub const FILE: &str = "🗋";
-    pub const HISTORY: &str = "🕘";
-    pub const BLAME: &str = "👤";
-    pub const EYE: &str = "👁";
-    pub const LOCK: &str = "🔒";
-    pub const PENCIL: &str = "✏";
-    pub const COMMAND: &str = "⌘";
-    pub const LINK: &str = "🔗";
-    pub const TRASH: &str = "🗑";
+    //! Material Symbols Rounded codepoints (font embedded in assets/).
+    pub const UNDO: &str = "\u{e166}";
+    pub const REDO: &str = "\u{e15a}";
+    pub const PULL: &str = "\u{f090}";
+    pub const PUSH: &str = "\u{f09b}";
+    pub const BRANCH: &str = "\u{ebac}";
+    pub const STASH: &str = "\u{e149}";
+    pub const POP: &str = "\u{e169}";
+    pub const TERMINAL: &str = "\u{eb8e}";
+    pub const SEARCH: &str = "\u{ef7a}";
+    pub const SETTINGS: &str = "\u{e8b8}";
+    pub const FOLDER: &str = "\u{e2c7}";
+    pub const FOLDER_OPEN: &str = "\u{e2c8}";
+    pub const COMPUTER: &str = "\u{e31e}";
+    pub const CLOUD: &str = "\u{f15c}";
+    pub const TAG: &str = "\u{f05b}";
+    pub const CHECK: &str = "\u{e668}";
+    pub const CROSS: &str = "\u{e5cd}";
+    pub const PLUS: &str = "\u{e145}";
+    pub const MINUS: &str = "\u{e15b}";
+    pub const FETCH: &str = "\u{e627}";
+    pub const PR: &str = "\u{eb98}";
+    pub const ISSUE: &str = "\u{e39e}";
+    pub const SUBMODULE: &str = "\u{e1a1}";
+    pub const WORKTREE: &str = "\u{e97a}";
+    pub const WARN: &str = "\u{f083}";
+    pub const INFO: &str = "\u{e88e}";
+    pub const COPY: &str = "\u{e14d}";
+    pub const FILE: &str = "\u{e873}";
+    pub const HISTORY: &str = "\u{e8b3}";
+    pub const BLAME: &str = "\u{f0d3}";
+    pub const EYE: &str = "\u{e8f4}";
+    pub const EYE_OFF: &str = "\u{e8f5}";
+    pub const LOCK: &str = "\u{e899}";
+    pub const PENCIL: &str = "\u{f097}";
+    pub const COMMAND: &str = "\u{eae7}";
+    pub const LINK: &str = "\u{e250}";
+    pub const TRASH: &str = "\u{e92e}";
+    pub const EXPAND: &str = "\u{e5cf}";
+    pub const CHEVRON: &str = "\u{e5cc}";
+    pub const REFRESH: &str = "\u{e5d5}";
+    pub const DRAG: &str = "\u{e945}";
+    pub const UP: &str = "\u{e316}";
+    pub const DOWN: &str = "\u{e313}";
+    pub const MORE: &str = "\u{e5d3}";
+    pub const LOG: &str = "\u{ef6e}";
+    pub const SOLO: &str = "\u{e837}";
+    pub const UNSOLO: &str = "\u{e836}";
+    pub const HEAD: &str = "\u{e5c8}";
+    pub const TUNE: &str = "\u{e429}";
+    pub const LOAD_MORE: &str = "\u{ead0}";
+    pub const PENDING: &str = "\u{efd6}";
+    pub const NEW_REPO: &str = "\u{e2cc}";
+    pub const CLONE: &str = "\u{f090}";
+    pub const MERGE: &str = "\u{e0b3}";
+    pub const COMMIT: &str = "\u{eaf5}";
+    pub const OPEN: &str = "\u{e89e}";
+    pub const CHECK_CIRCLE: &str = "\u{f0be}";
+    pub const ERROR: &str = "\u{f8b6}";
+    pub const DOCK_LEFT: &str = "\u{f7e5}";
+    pub const MENU_OPEN: &str = "\u{e9bd}";
+    pub const MENU: &str = "\u{e5d2}";
     pub const DOT: &str = "•";
 }
 
@@ -118,12 +146,17 @@ pub fn change_color(kind: ChangeKind, pal: &Palette) -> Color32 {
         ChangeKind::Conflicted => pal.warn,
         ChangeKind::Renamed | ChangeKind::Typechange => Color32::from_rgb(0x5b, 0x9b, 0xf5),
         ChangeKind::Modified => Color32::from_rgb(0xe0, 0xa4, 0x3c),
+        ChangeKind::Unchanged => pal.text_weak,
     }
 }
 
 /// Small coloured badge with the change letter.
 pub fn change_badge(ui: &mut Ui, kind: ChangeKind, pal: &Palette) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(16.0, 16.0), Sense::hover());
+    if kind == ChangeKind::Unchanged {
+        ui.painter().text(rect.center(), Align2::CENTER_CENTER, icon::FILE, FontId::proportional(13.0), pal.text_weak);
+        return;
+    }
     let c = change_color(kind, pal);
     ui.painter().rect_filled(rect.shrink(1.0), CornerRadius::same(3), c.gamma_multiply(0.25));
     ui.painter().text(rect.center(), Align2::CENTER_CENTER, kind.letter(), FontId::monospace(11.0), c);
@@ -154,13 +187,13 @@ pub fn section_header(ui: &mut Ui, title: &str, count: usize, collapsed: bool, p
     if resp.hovered() {
         ui.painter().rect_filled(rect, CornerRadius::ZERO, pal.hover);
     }
-    let arrow = if collapsed { "⏵" } else { "⏷" };
+    let arrow = if collapsed { "\u{e5cc}" } else { "\u{e5cf}" };
     ui.painter().text(rect.left_center() + Vec2::new(8.0, 0.0), Align2::LEFT_CENTER, arrow, FontId::proportional(11.0), pal.text_weak);
     ui.painter().text(
         rect.left_center() + Vec2::new(22.0, 0.0),
         Align2::LEFT_CENTER,
         title,
-        FontId::proportional(12.5),
+        crate::theme::medium(12.5),
         pal.text,
     );
     if count > 0 {

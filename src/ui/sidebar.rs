@@ -68,7 +68,7 @@ fn section(tab: &mut RepoTab, ui: &mut Ui, key: &str, title: &str, count: usize,
         let br = egui::Rect::from_center_size(r.rect.right_center() - Vec2::new(52.0, 0.0), Vec2::new(18.0, 18.0));
         let b = ui.interact(br, ui.scope_id().with(("sec_add", key)), Sense::click()).on_hover_text(tip);
         let c = if b.hovered() { pal.accent } else { pal.text_weak };
-        ui.painter().text(br.center(), Align2::CENTER_CENTER, "＋", FontId::proportional(14.0), c);
+        ui.painter().text(br.center(), Align2::CENTER_CENTER, "\u{e145}", FontId::proportional(14.0), c);
         add_clicked = b.clicked();
     }
     if r.clicked() && !add_clicked {
@@ -81,6 +81,49 @@ fn section(tab: &mut RepoTab, ui: &mut Ui, key: &str, title: &str, count: usize,
     (!collapsed, add_clicked)
 }
 
+/// Collapsed left panel: one icon per section with its count (GitKraken style).
+pub fn show_collapsed(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
+    let pal = cx.pal;
+    ui.add_space(6.0);
+    ui.vertical_centered(|ui| {
+        if ui
+            .add(egui::Button::new(RichText::new(icon::MENU_OPEN).size(20.0).color(pal.text_weak)).frame(false))
+            .on_hover_text("Expand the left panel")
+            .clicked()
+        {
+            cx.settings.sidebar_collapsed = false;
+        }
+    });
+    ui.add_space(8.0);
+    let Some(info) = tab.info.clone() else { return };
+    let mut sections: Vec<(&str, &str, &str, usize)> = vec![
+        ("local", icon::COMPUTER, "Local branches", info.local.len()),
+        ("remote", icon::CLOUD, "Remotes", info.remotes.len()),
+    ];
+    if tab.integ.account.is_some() {
+        sections.push(("prs", icon::PR, "Pull requests", tab.integ.prs.as_ref().map(|v| v.len()).unwrap_or(0)));
+        sections.push(("issues", icon::ISSUE, "Issues", tab.integ.issues.as_ref().map(|v| v.len()).unwrap_or(0)));
+    }
+    sections.push(("tags", icon::TAG, "Tags", info.tags.len()));
+    sections.push(("stashes", icon::STASH, "Stashes", info.stashes.len()));
+    if !info.submodules.is_empty() {
+        sections.push(("submodules", icon::SUBMODULE, "Submodules", info.submodules.len()));
+    }
+    sections.push(("worktrees", icon::WORKTREE, "Worktrees", info.worktrees.len()));
+    for (key, ic, label, count) in sections {
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 44.0), Sense::click());
+        if resp.hovered() {
+            ui.painter().rect_filled(rect.shrink2(Vec2::new(4.0, 2.0)), CornerRadius::same(8), pal.hover);
+        }
+        ui.painter().text(rect.center() - Vec2::new(0.0, 6.0), Align2::CENTER_CENTER, ic, FontId::proportional(20.0), pal.text);
+        ui.painter().text(rect.center() + Vec2::new(0.0, 12.0), Align2::CENTER_CENTER, count.to_string(), FontId::proportional(10.5), pal.text_weak);
+        if resp.on_hover_text(format!("{label} ({count})")).clicked() {
+            cx.settings.sidebar_collapsed = false;
+            tab.sidebar.collapsed.remove(key);
+        }
+    }
+}
+
 pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
     let pal = cx.pal;
     ui.add_space(6.0);
@@ -89,8 +132,15 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
         ui.add(
             egui::TextEdit::singleline(&mut tab.sidebar.filter)
                 .hint_text(format!("{} Filter", icon::SEARCH))
-                .desired_width(ui.available_width() - 8.0),
+                .desired_width(ui.available_width() - 36.0),
         );
+        if ui
+            .add(egui::Button::new(RichText::new(icon::DOCK_LEFT).size(16.0).color(pal.text_weak)).frame(false))
+            .on_hover_text("Collapse the left panel")
+            .clicked()
+        {
+            cx.settings.sidebar_collapsed = true;
+        }
     });
     ui.add_space(4.0);
     let Some(info) = tab.info.clone() else {
@@ -133,7 +183,7 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
                     .filter(|b| b.remote.as_deref() == Some(r.name.as_str()) && matches(&b.name))
                     .cloned()
                     .collect();
-                let arrow = if collapsed { "⏵" } else { "⏷" };
+                let arrow = if collapsed { "\u{e5cc}" } else { "\u{e5cf}" };
                 let out = row(ui, 0, arrow, &r.name, &branches.len().to_string(), false, false, &pal, false);
                 if out.clicked {
                     if collapsed {
@@ -223,7 +273,7 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
         }
         // ------------------------------------------------------------- GIT FLOW
         if let Some(flow) = &info.gitflow {
-            if section(tab, ui, "gitflow", "⑂  GIT FLOW", 0, &pal, None).0 {
+            if section(tab, ui, "gitflow", "\u{ebac}  GIT FLOW", 0, &pal, None).0 {
                 ui.spacing_mut().item_spacing.y = 4.0;
                 ui.horizontal_wrapped(|ui| {
                     ui.add_space(12.0);
@@ -270,7 +320,7 @@ fn branch_tree(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx, branches: &[BranchI
         if !leaf {
             let key = format!("{prefix}{}{full}", if local { "" } else { branches.first().and_then(|b| b.remote.as_deref()).unwrap_or("") });
             let collapsed = tab.sidebar.collapsed.contains(&key);
-            let out = row(ui, depth + base_depth, if collapsed { "🗀" } else { "🗁" }, &name, "", false, false, &pal, false);
+            let out = row(ui, depth + base_depth, if collapsed { "\u{e2c7}" } else { "\u{e2c8}" }, &name, "", false, false, &pal, false);
             if out.clicked {
                 if collapsed {
                     tab.sidebar.collapsed.remove(&key);
@@ -295,7 +345,7 @@ fn branch_tree(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx, branches: &[BranchI
             right.push_str("gone");
         }
         let hidden = rs.hidden_refs.contains(&b.full_name);
-        let ic = if b.is_head { icon::CHECK } else if local { "⑂" } else { icon::CLOUD };
+        let ic = if b.is_head { icon::CHECK } else if local { "\u{ebac}" } else { icon::CLOUD };
         let sel = selected_oid.is_some() && b.oid == selected_oid;
         let out = row(ui, depth + base_depth, ic, &name, right.trim(), sel, b.is_head, &pal, hidden);
         if out.clicked {

@@ -185,6 +185,16 @@ pub struct SidebarState {
     pub collapsed: HashSet<String>,
 }
 
+#[derive(Clone)]
+pub struct DropMenu {
+    pub src: crate::git::RefLabel,
+    pub dst: crate::git::RefLabel,
+    /// every ref label at the target commit
+    pub dst_all: Vec<crate::git::RefLabel>,
+    pub dst_oid: Oid,
+    pub pos: egui::Pos2,
+}
+
 pub struct GraphUi {
     pub search: String,
     pub search_open: bool,
@@ -195,7 +205,7 @@ pub struct GraphUi {
     /// ref being dragged in the graph (label, row)
     pub drag_src: Option<(crate::git::RefLabel, usize)>,
     /// drop menu: (source ref, target ref, position)
-    pub drop_menu: Option<(crate::git::RefLabel, crate::git::RefLabel, egui::Pos2)>,
+    pub drop_menu: Option<DropMenu>,
 }
 
 pub struct RepoTab {
@@ -213,6 +223,8 @@ pub struct RepoTab {
     pub selection: Selection,
     pub details: HashMap<Oid, CommitDetails>,
     pub details_pending: HashSet<Oid>,
+    pub view_all_files: bool,
+    pub all_files: Option<(Oid, Vec<String>)>,
     pub autofetch_failed: bool,
     pub compare_files: Option<(Oid, Oid, Vec<FileChange>)>,
     pub view: CenterView,
@@ -263,6 +275,8 @@ impl RepoTab {
             selection: Selection::None,
             details: HashMap::new(),
             details_pending: HashSet::new(),
+            view_all_files: false,
+            all_files: None,
             autofetch_failed: false,
             compare_files: None,
             view: CenterView::Graph,
@@ -494,6 +508,26 @@ impl RepoTab {
                             t.details.insert(oid, d);
                         }
                         Err(e) => app.toasts.error(format!("Cannot load commit: {e}")),
+                    }
+                }
+            })
+        });
+    }
+
+    /// Loads the complete file list of a commit for "View all files".
+    pub fn ensure_all_files(&mut self, oid: Oid, jobs: &Jobs) {
+        if self.all_files.as_ref().map(|(o, _)| *o == oid).unwrap_or(false) || !self.details_pending.insert(oid_all_marker(oid)) {
+            return;
+        }
+        let path = self.path.clone();
+        let tab = self.id;
+        jobs.spawn(tab, move |_| {
+            let res = git::repo::open(&path).and_then(|r| git::diff::tree_files(&r, oid));
+            Box::new(move |app: &mut FalconApp| {
+                if let Some(t) = app.tab_mut(tab) {
+                    t.details_pending.remove(&oid_all_marker(oid));
+                    if let Ok(files) = res {
+                        t.all_files = Some((oid, files));
                     }
                 }
             })
@@ -1211,4 +1245,12 @@ fn refs_signature(info: &RepoInfo, opts: &GraphOptions) -> u64 {
     solo.sort();
     solo.hash(&mut h);
     h.finish().max(1)
+}
+
+/// Distinct key used to track the pending "all files" job of a commit.
+fn oid_all_marker(oid: Oid) -> Oid {
+    let mut b = oid.as_bytes().to_vec();
+    b[0] ^= 0xa5;
+    b[19] ^= 0x5a;
+    Oid::from_bytes(&b).unwrap_or(oid)
 }

@@ -151,7 +151,7 @@ fn profiles(app: &mut FalconApp, ui: &mut Ui, pal: &Palette) {
         s.profiles.remove(i);
         s.active_profile = s.active_profile.min(s.profiles.len() - 1);
     }
-    if ui.button("➕ Add profile").clicked() {
+    if ui.button("\u{e145} Add profile").clicked() {
         s.profiles.push(Profile { name: format!("Profile {}", s.profiles.len() + 1), ..Default::default() });
     }
     ui.add_space(10.0);
@@ -244,7 +244,7 @@ fn ssh(app: &mut FalconApp, ui: &mut Ui, st: &mut PrefsState, pal: &Palette) {
         let mut kk = k.clone();
         ui.add(egui::TextEdit::multiline(&mut kk).desired_rows(3).desired_width(480.0).font(egui::TextStyle::Monospace));
         ui.horizontal_wrapped(|ui| {
-            if ui.button("📋 Copy").clicked() {
+            if ui.button("\u{e14d} Copy").clicked() {
                 ui.ctx().copy_text(k.clone());
             }
             super::integrations_ui::add_key_buttons(app, ui, &k);

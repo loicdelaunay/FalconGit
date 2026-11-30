@@ -115,7 +115,7 @@ fn callbacks<'a>(
     let mut tried_agent = false;
     let mut key_idx = 0usize;
     let mut token_idx = 0usize;
-    let mut tried_helper = false;
+    let mut helper_step = 0u8;
     let mut prompts = 0;
     let mut keys: Vec<PathBuf> = Vec::new();
     if !cfg.ssh_private_key.is_empty() {
@@ -193,11 +193,23 @@ fn callbacks<'a>(
                 token_idx += 1;
                 return Cred::userpass_plaintext(&c.username, &c.secret);
             }
-            if !tried_helper {
-                tried_helper = true;
-                if let Some(conf) = &config {
-                    if let Ok(c) = Cred::credential_helper(conf, url, username_from_url) {
-                        return Ok(c);
+            // credentials already stored on the system: git helpers (Git Credential Manager...),
+            // then the Windows vault, then libgit2's own helper support
+            while helper_step < 3 {
+                helper_step += 1;
+                let found = match helper_step {
+                    1 => super::credhelper::git_fill(url, username_from_url, cfg.interactive),
+                    2 => super::credhelper::windows_vault(url),
+                    _ => None,
+                };
+                if let Some((u, p)) = found {
+                    return Cred::userpass_plaintext(&u, &p);
+                }
+                if helper_step == 3 {
+                    if let Some(conf) = &config {
+                        if let Ok(c) = Cred::credential_helper(conf, url, username_from_url) {
+                            return Ok(c);
+                        }
                     }
                 }
             }

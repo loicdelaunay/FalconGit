@@ -54,7 +54,7 @@ fn tab_strip(app: &mut FalconApp, ui: &mut Ui, pal: &Palette) {
                         egui::Spinner::new().size(11.0).paint_at(ui, close_rect);
                     } else if resp.hovered() || close_resp.hovered() || active {
                         let c = if close_resp.hovered() { pal.error } else { pal.text_weak };
-                        ui.painter().text(close_rect.center(), Align2::CENTER_CENTER, "✖", FontId::proportional(10.0), c);
+                        ui.painter().text(close_rect.center(), Align2::CENTER_CENTER, "\u{e5cd}", FontId::proportional(10.0), c);
                     }
                     if close_resp.clicked() || resp.middle_clicked() {
                         close = Some(i);
@@ -65,7 +65,7 @@ fn tab_strip(app: &mut FalconApp, ui: &mut Ui, pal: &Palette) {
                         resp.on_hover_text(&r.path);
                     }
                 }
-                if ui.add(egui::Button::new(RichText::new("➕").size(13.0)).frame(false).min_size(Vec2::new(28.0, 26.0))).on_hover_text("New tab (Ctrl+T)").clicked() {
+                if ui.add(egui::Button::new(RichText::new("\u{e145}").size(13.0)).frame(false).min_size(Vec2::new(28.0, 26.0))).on_hover_text("New tab (Ctrl+T)").clicked() {
                     app.actions.push(Action::NewTab);
                 }
                 if let Some(i) = select {
@@ -112,7 +112,7 @@ fn repo_view(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx, global_busy: &[crate:
                         tab.show_terminal = false;
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if widgets::small_icon_button(ui, "✖", "Close").clicked() {
+                        if widgets::small_icon_button(ui, "\u{e5cd}", "Close").clicked() {
                             tab.show_terminal = false;
                             tab.show_log = false;
                         }
@@ -127,7 +127,12 @@ fn repo_view(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx, global_busy: &[crate:
             });
     }
 
-    if cx.settings.sidebar_open {
+    if cx.settings.sidebar_open && cx.settings.sidebar_collapsed {
+        egui::Panel::left("sidebar_mini")
+            .exact_size(48.0)
+            .frame(Frame::new().fill(pal.panel).stroke(Stroke::new(1.0, pal.border)))
+            .show(ui, |ui| super::sidebar::show_collapsed(tab, ui, cx));
+    } else if cx.settings.sidebar_open {
         egui::Panel::left("sidebar")
             .resizable(true)
             .default_size(250.0)
@@ -245,7 +250,7 @@ fn status_bar(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx, global_busy: &[crate
                         tab.show_terminal = !tab.show_terminal;
                     }
                     let profile = cx.settings.profiles.get(cx.settings.active_profile).map(|p| p.name.clone()).unwrap_or_default();
-                    ui.menu_button(RichText::new(format!("👤 {profile}")).size(11.0).color(pal.text_weak), |ui| {
+                    ui.menu_button(RichText::new(format!("\u{f0d3} {profile}")).size(11.0).color(pal.text_weak), |ui| {
                         let n = cx.settings.profiles.len();
                         for i in 0..n {
                             let name = cx.settings.profiles[i].name.clone();

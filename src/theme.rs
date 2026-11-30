@@ -47,28 +47,29 @@ pub struct Palette {
 
 pub fn palette(dark: bool) -> Palette {
     if dark {
+        // Darker surfaces in the spirit of GitKraken's dark theme / Material Design 3 tonal surfaces
         Palette {
             dark,
-            bg: Color32::from_rgb(0x1c, 0x1e, 0x24),
-            panel: Color32::from_rgb(0x23, 0x26, 0x2e),
-            panel_alt: Color32::from_rgb(0x2a, 0x2d, 0x36),
-            header: Color32::from_rgb(0x17, 0x19, 0x1e),
-            border: Color32::from_rgb(0x34, 0x38, 0x42),
-            text: Color32::from_rgb(0xdd, 0xe1, 0xe8),
-            text_weak: Color32::from_rgb(0x8a, 0x91, 0x9e),
-            accent: Color32::from_rgb(0x1a, 0xbc, 0x9c),
-            selection: Color32::from_rgba_unmultiplied(0x1a, 0xbc, 0x9c, 0x38),
-            hover: Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 0x0c),
-            add_bg: Color32::from_rgba_unmultiplied(0x2e, 0xa0, 0x43, 0x30),
+            bg: Color32::from_rgb(0x13, 0x14, 0x18),
+            panel: Color32::from_rgb(0x1a, 0x1b, 0x20),
+            panel_alt: Color32::from_rgb(0x23, 0x25, 0x2c),
+            header: Color32::from_rgb(0x0e, 0x0f, 0x12),
+            border: Color32::from_rgb(0x2a, 0x2c, 0x34),
+            text: Color32::from_rgb(0xe3, 0xe3, 0xe8),
+            text_weak: Color32::from_rgb(0x95, 0x98, 0xa3),
+            accent: Color32::from_rgb(0x1e, 0xc8, 0xa5),
+            selection: Color32::from_rgba_unmultiplied(0x1e, 0xc8, 0xa5, 0x30),
+            hover: Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 0x0b),
+            add_bg: Color32::from_rgba_unmultiplied(0x2e, 0xa0, 0x43, 0x2a),
             add_fg: Color32::from_rgb(0x8f, 0xe0, 0x9f),
-            add_strong: Color32::from_rgba_unmultiplied(0x2e, 0xa0, 0x43, 0x70),
-            del_bg: Color32::from_rgba_unmultiplied(0xf8, 0x51, 0x49, 0x2c),
+            add_strong: Color32::from_rgba_unmultiplied(0x2e, 0xa0, 0x43, 0x68),
+            del_bg: Color32::from_rgba_unmultiplied(0xf8, 0x51, 0x49, 0x26),
             del_fg: Color32::from_rgb(0xff, 0xa1, 0x98),
-            del_strong: Color32::from_rgba_unmultiplied(0xf8, 0x51, 0x49, 0x68),
+            del_strong: Color32::from_rgba_unmultiplied(0xf8, 0x51, 0x49, 0x60),
             warn: Color32::from_rgb(0xf2, 0xb1, 0x33),
-            error: Color32::from_rgb(0xef, 0x53, 0x50),
+            error: Color32::from_rgb(0xf2, 0x5c, 0x5a),
             success: Color32::from_rgb(0x4c, 0xc3, 0x6a),
-            hunk_bg: Color32::from_rgb(0x2b, 0x31, 0x40),
+            hunk_bg: Color32::from_rgb(0x1f, 0x26, 0x33),
         }
     } else {
         Palette {
@@ -101,7 +102,10 @@ pub fn visuals(p: &Palette) -> Visuals {
     let mut v = if p.dark { Visuals::dark() } else { Visuals::light() };
     v.panel_fill = p.panel;
     v.window_fill = p.panel;
-    v.extreme_bg_color = if p.dark { Color32::from_rgb(0x16, 0x18, 0x1d) } else { Color32::WHITE };
+    v.extreme_bg_color = if p.dark { Color32::from_rgb(0x0f, 0x10, 0x13) } else { Color32::WHITE };
+    // crisper glyphs: no sub-pixel binning (it blurs small text)
+    v.text_options.subpixel_binning = false;
+    v.text_options.font_hinting = true;
     v.faint_bg_color = p.panel_alt;
     v.code_bg_color = p.panel_alt;
     v.selection.bg_fill = p.accent.gamma_multiply(0.45);
@@ -120,7 +124,10 @@ pub fn visuals(p: &Palette) -> Visuals {
     v.widgets.open.corner_radius = r;
     v.widgets.inactive.weak_bg_fill = p.panel_alt;
     v.widgets.inactive.bg_fill = p.panel_alt;
-    v.widgets.hovered.weak_bg_fill = if p.dark { Color32::from_rgb(0x36, 0x3a, 0x45) } else { Color32::from_rgb(0xe2, 0xe5, 0xea) };
+    v.widgets.hovered.weak_bg_fill = if p.dark { Color32::from_rgb(0x30, 0x33, 0x3c) } else { Color32::from_rgb(0xe2, 0xe5, 0xea) };
+    v.widgets.hovered.bg_fill = v.widgets.hovered.weak_bg_fill;
+    v.widgets.noninteractive.bg_fill = p.panel;
+    v.widgets.noninteractive.weak_bg_fill = p.panel_alt;
     v.widgets.active.weak_bg_fill = p.accent.gamma_multiply(0.5);
     v
 }
@@ -151,4 +158,38 @@ pub fn initials(name: &str) -> String {
         s.push('?');
     }
     s
+}
+
+/// Installs Google Sans Flex (UI), the Material Symbols icon font and text sizes.
+pub fn install_fonts(ctx: &egui::Context) {
+    use egui::{FontData, FontDefinitions, FontFamily, FontId, TextStyle};
+    use std::sync::Arc;
+    let mut defs = FontDefinitions::default();
+    defs.font_data.insert("gsans".into(), Arc::new(FontData::from_static(include_bytes!("../assets/fonts/GoogleSansFlex-Regular.ttf"))));
+    defs.font_data.insert("gsans-medium".into(), Arc::new(FontData::from_static(include_bytes!("../assets/fonts/GoogleSansFlex-Medium.ttf"))));
+    let mut icons = FontData::from_static(include_bytes!("../assets/fonts/MaterialSymbolsRounded-subset.ttf"));
+    icons.tweak.scale = 1.15;
+    icons.tweak.y_offset_factor = 0.08;
+    defs.font_data.insert("icons".into(), Arc::new(icons));
+    let prop = defs.families.entry(FontFamily::Proportional).or_default();
+    prop.insert(0, "gsans".into());
+    prop.insert(1, "icons".into());
+    let mono = defs.families.entry(FontFamily::Monospace).or_default();
+    mono.insert(1, "icons".into());
+    let mut medium = vec!["gsans-medium".to_string(), "icons".to_string()];
+    medium.extend(defs.families[&FontFamily::Proportional].iter().skip(2).cloned());
+    defs.families.insert(FontFamily::Name("medium".into()), medium);
+    ctx.set_fonts(defs);
+    ctx.all_styles_mut(|s| {
+        s.text_styles.insert(TextStyle::Body, FontId::proportional(13.5));
+        s.text_styles.insert(TextStyle::Button, FontId::proportional(13.5));
+        s.text_styles.insert(TextStyle::Small, FontId::proportional(11.0));
+        s.text_styles.insert(TextStyle::Monospace, FontId::monospace(12.5));
+        s.text_styles.insert(TextStyle::Heading, FontId::new(17.0, FontFamily::Name("medium".into())));
+    });
+}
+
+/// Medium weight font (titles, strong labels).
+pub fn medium(size: f32) -> egui::FontId {
+    egui::FontId::new(size, egui::FontFamily::Name("medium".into()))
 }

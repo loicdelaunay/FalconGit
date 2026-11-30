@@ -244,6 +244,19 @@ pub fn commit_details(repo: &Repository, oid: Oid) -> Result<CommitDetails> {
     })
 }
 
+/// All file paths of the tree of a commit.
+pub fn tree_files(repo: &Repository, oid: Oid) -> Result<Vec<String>> {
+    let tree = repo.find_commit(oid)?.tree()?;
+    let mut out = Vec::new();
+    tree.walk(git2::TreeWalkMode::PreOrder, |root, entry| {
+        if entry.kind() == Some(git2::ObjectType::Blob) || entry.kind() == Some(git2::ObjectType::Commit) {
+            out.push(format!("{root}{}", String::from_utf8_lossy(entry.name_bytes())));
+        }
+        git2::TreeWalkResult::Ok
+    })?;
+    Ok(out)
+}
+
 pub fn compare_commits(repo: &Repository, a: Oid, b: Oid) -> Result<Vec<FileChange>> {
     let old = commit_tree(repo, a)?;
     let new = commit_tree(repo, b)?;

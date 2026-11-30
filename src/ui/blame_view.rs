@@ -78,6 +78,7 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
                 ui.label(RichText::new(e).color(pal.error));
             } else if let Some(lines) = &b.lines {
                 let style = cx.settings.date_style;
+                ui.spacing_mut().item_spacing.y = 0.0;
                 egui::ScrollArea::both().auto_shrink([false, false]).show_rows(ui, 18.0, lines.len(), |ui, range| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     for i in range {
@@ -120,6 +121,7 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
                     .frame(egui::Frame::new().fill(pal.panel))
                     .show(ui, |ui| {
                         ui.label(RichText::new(format!("{} commit(s)", entries.len())).color(pal.text_weak));
+                        ui.spacing_mut().item_spacing.y = 0.0;
                         egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, 40.0, entries.len(), |ui, range| {
                             for i in range {
                                 let e = &entries[i];
@@ -183,7 +185,7 @@ fn header(ui: &mut Ui, pal: &crate::theme::Palette, title: &str, sub: Option<Str
                 ui.label(RichText::new(format!("at {s}")).color(pal.text_weak));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("✖").on_hover_text("Close (Esc)").clicked() {
+                if ui.button("\u{e5cd}").on_hover_text("Close (Esc)").clicked() {
                     *close = true;
                 }
             });
@@ -200,6 +202,7 @@ fn mini_diff(ui: &mut Ui, d: &crate::git::FileDiff, pal: &crate::theme::Palette)
             rows.push((Some(li), hi, li));
         }
     }
+    ui.spacing_mut().item_spacing.y = 0.0;
     egui::ScrollArea::both().id_salt("hist_diff").auto_shrink([false, false]).show_rows(ui, 18.0, rows.len(), |ui, range| {
         ui.spacing_mut().item_spacing.y = 0.0;
         for i in range {

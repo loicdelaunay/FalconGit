@@ -5,7 +5,8 @@ fonctionnalités de GitKraken — **sans aucune fonction cloud ni IA**. L'applic
 **un seul exécutable** (`FalconGit.exe` sous Windows, ~13 Mo) : pas d'installateur, pas d'Electron,
 pas de runtime, pas de DLL à côté.
 
-- Interface : [egui](https://github.com/emilk/egui) 0.37 (rendu GPU OpenGL, mode immédiat)
+- Interface : [egui](https://github.com/emilk/egui) 0.37 (rendu GPU OpenGL, mode immédiat), police
+  **Google Sans Flex** et icônes **Material Symbols Rounded** embarquées (licences OFL / Apache 2.0 dans `assets/fonts/`)
 - Moteur Git : [libgit2](https://libgit2.org) via `git2` (compilé et lié statiquement, OpenSSL/libssh2 inclus)
 - Connecteurs : API REST (jetons personnels) via `ureq` + rustls
 
@@ -32,9 +33,15 @@ pas de runtime, pas de DLL à côté.
 Branches locales (arborescence par dossiers `feature/…`, ahead/behind), remotes, **Pull Requests**,
 **Issues** (fournisseur Git + Jira/Trello), tags, stashes, sous-modules, worktrees, Git Flow,
 filtre global. Double-clic = checkout ; clic droit = menus contextuels complets.
+Le panneau se **replie** en une bande d'icônes avec compteurs (bouton en haut à droite du filtre).
+
+Glisser-déposer d'une branche sur une autre dans le graphe : merge, rebase, rebase interactif,
+fast-forward, **push vers la branche distante**, reset, pull request. Survoler les étiquettes d'un commit
+déploie toutes ses branches/tags pour pouvoir glisser celle que l'on veut.
 
 ### Panneau de droite
-- Détails du commit : message, auteur/committer, signature, parents, fichiers (vue chemin ou arbre, +/−)
+- Détails du commit : message, auteur/committer, signature, parents, fichiers (vue chemin ou arbre, +/−),
+  case **View all files** (arborescence complète du commit)
 - **Zone de staging** : fichiers non indexés / indexés / en conflit, stage/unstage par fichier ou dossier,
   tout indexer, discard, ignorer (`.gitignore`), stash d'un fichier, résumé + description,
   compteur de longueur, **amend**, Ctrl+Entrée pour commiter
@@ -63,7 +70,9 @@ restauration d'un fichier à un commit.
 - Profils d'identité multiples
 
 ### Authentification
-Agent SSH, clé configurée ou clés par défaut (`id_ed25519`, `id_ecdsa`, `id_rsa`), phrases de passe
+**Réutilise les identifiants déjà enregistrés sur la machine**, comme git et GitKraken : helpers
+`git credential` (Git Credential Manager…) puis **Gestionnaire d'identifiants Windows**
+(entrées `git:https://…`). Ensuite : agent SSH, clé configurée ou clés par défaut (`id_ed25519`, `id_ecdsa`, `id_rsa`), phrases de passe
 demandées à la volée, vérification `known_hosts` avec confirmation des nouveaux hôtes, helpers de
 credentials Git, jetons des intégrations, invite utilisateur/mot de passe avec mémorisation.
 Option pour utiliser le `git` du système (et donc Git Credential Manager) pour les opérations réseau.

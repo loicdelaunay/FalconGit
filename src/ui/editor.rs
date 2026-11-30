@@ -24,12 +24,12 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
     let mut save = ui.input_mut(|i| i.consume_shortcut(&egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::S)));
     egui::Frame::new().fill(pal.panel).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
         ui.horizontal(|ui| {
-            ui.label(RichText::new(format!("✏ {}", ed.path)).strong());
+            ui.label(RichText::new(format!("\u{f097} {}", ed.path)).strong());
             if dirty {
                 ui.label(RichText::new("● modified").color(pal.warn).size(11.5));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("✖ Close").clicked() {
+                if ui.button("\u{e5cd} Close").clicked() {
                     close = true;
                 }
                 if ui.add_enabled(dirty, egui::Button::new("Revert")).clicked() {

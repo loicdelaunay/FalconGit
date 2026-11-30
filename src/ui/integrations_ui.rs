@@ -515,10 +515,10 @@ pub fn show_center(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(format!("Pull request #{}", v.number)).strong().size(14.0));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("✖").clicked() {
+                        if ui.button("\u{e5cd}").clicked() {
                             close = true;
                         }
-                        if ui.button("⟳").on_hover_text("Reload").clicked() {
+                        if ui.button("\u{e5d5}").on_hover_text("Reload").clicked() {
                             reload_pr = Some(v.number);
                         }
                         if let Some(d) = &v.details {
@@ -594,7 +594,7 @@ pub fn show_center(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
                             let (ic, col) = match c.status.as_str() {
                                 "success" => (icon::CHECK, pal.success),
                                 "failure" => (icon::CROSS, pal.error),
-                                "pending" => ("◌", pal.warn),
+                                "pending" => ("\u{efd6}", pal.warn),
                                 _ => ("•", pal.text_weak),
                             };
                             ui.horizontal(|ui| {
@@ -635,7 +635,7 @@ pub fn show_center(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(format!("Issue {}", v.issue.key)).strong().size(14.0));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("✖").clicked() {
+                        if ui.button("\u{e5cd}").clicked() {
                             close = true;
                         }
                         if ui.button(format!("{} Open in browser", icon::LINK)).clicked() {
@@ -963,7 +963,7 @@ pub fn repo_browser(ui: &mut Ui, cx: &mut Ctx, b: &mut RepoBrowser, url: &mut St
     }
     ui.horizontal(|ui| {
         ui.add(egui::TextEdit::singleline(&mut b.filter).hint_text(format!("{} filter repositories", icon::SEARCH)).desired_width(300.0));
-        if ui.button("⟳").on_hover_text("Reload").clicked() {
+        if ui.button("\u{e5d5}").on_hover_text("Reload").clicked() {
             st.repos.clear();
             st.error = None;
         }
@@ -977,7 +977,7 @@ pub fn repo_browser(ui: &mut Ui, cx: &mut Ctx, b: &mut RepoBrowser, url: &mut St
     let f = b.filter.to_lowercase();
     egui::ScrollArea::vertical().id_salt("repo_browser").max_height(300.0).show(ui, |ui| {
         for r in st.repos.iter().filter(|r| f.is_empty() || r.full_name.to_lowercase().contains(&f)).take(500) {
-            let resp = ui.add(egui::Button::selectable(url == &r.clone_https || url == &r.clone_ssh, format!("{}{}  {}", if r.private { "🔒 " } else { "" }, r.full_name, r.description)).min_size(Vec2::new(ui.available_width(), 22.0)));
+            let resp = ui.add(egui::Button::selectable(url == &r.clone_https || url == &r.clone_ssh, format!("{}{}  {}", if r.private { "\u{e899} " } else { "" }, r.full_name, r.description)).min_size(Vec2::new(ui.available_width(), 22.0)));
             if resp.clicked() {
                 *url = if !r.clone_ssh.is_empty() && !cx.settings.ssh.private_key.is_empty() { r.clone_ssh.clone() } else { r.clone_https.clone() };
                 *name = r.full_name.rsplit('/').next().unwrap_or_default().to_string();
@@ -1016,7 +1016,7 @@ pub fn show_dialog(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx, d: &mut IntegDi
                 .map(|i| i.remote_branches.iter().any(|b| b.name == format!("{}/{}", tab.integ.remote, source)))
                 .unwrap_or(false);
             if !pushed {
-                ui.label(RichText::new(format!("⚠ '{source}' does not exist on {} yet — push it first.", tab.integ.remote)).color(pal.warn));
+                ui.label(RichText::new(format!("\u{f083} '{source}' does not exist on {} yet — push it first.", tab.integ.remote)).color(pal.warn));
             }
             ui.add_space(8.0);
             ui.horizontal(|ui| {

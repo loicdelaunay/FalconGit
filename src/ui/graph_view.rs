@@ -121,6 +121,8 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
         let vis = Rect::from_min_size(origin + Vec2::new(0.0, first as f32 * ROW_H), Vec2::new(width, (last - first) as f32 * ROW_H));
         let resp = ui.interact(vis, ui.scope_id().with("graph_rows"), Sense::click_and_drag());
         let painter = ui.painter().clone();
+        let mut pills: Vec<Pill> = Vec::new();
+        let mut overlay: Option<(usize, Rect)> = None;
         let yc = |view_row: usize| origin.y + view_row as f32 * ROW_H + ROW_H / 2.0;
         let lane_x = |lane: u16| cols.graph.0 + 14.0 + lane as f32 * LANE_W;
 
@@ -275,7 +277,18 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
             // refs column
             if let Some(labels) = graph.refs.get(&c.oid) {
                 if cx.settings.columns.show_refs {
-                    draw_refs(ui, &painter, cols, y, x, labels, color, cx.settings.columns.show_graph, &pal);
+                    let (mut p, hidden) = draw_refs(ui, &painter, cols, y, x, labels, color, cx.settings.columns.show_graph, &pal, r);
+                    pills.append(&mut p);
+                    // expand all labels of this commit when hovering its (truncated) label cell
+                    if hidden && tab.graph_ui.drop_menu.is_none() {
+                        let cell = Rect::from_min_max(Pos2::new(cols.refs.0, y - ROW_H / 2.0), Pos2::new(cols.refs.1, y + ROW_H / 2.0));
+                        let prev: Option<(usize, Rect)> = ui.data(|d| d.get_temp::<Option<(usize, Rect)>>(ui.scope_id().with("ref_overlay"))).flatten();
+                        let ptr = ui.ctx().pointer_latest_pos();
+                        let keep = prev.map(|(pr, rect)| pr == r && ptr.map(|p| rect.contains(p)).unwrap_or(false)).unwrap_or(false);
+                        if keep || ptr.map(|p| cell.contains(p)).unwrap_or(false) {
+                            overlay = Some((r, cell));
+                        }
+                    }
                 }
             }
             // node
@@ -319,15 +332,34 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
 
         if graph.truncated && last == n_rows {
             let y = yc(n_rows - 1);
-            painter.text(Pos2::new(cols.msg.0 + 6.0, y), Align2::LEFT_CENTER, format!("⏬ Load more commits (showing {})", graph.commits.len()), FontId::proportional(13.0), pal.accent);
+            painter.text(Pos2::new(cols.msg.0 + 6.0, y), Align2::LEFT_CENTER, format!("\u{ead0} Load more commits (showing {})", graph.commits.len()), FontId::proportional(13.0), pal.accent);
         }
-        (resp, hovered)
+        // overlay listing every label of the hovered commit (GitKraken-like expansion)
+        let mut overlay_rect = None;
+        if let Some((r, cell)) = overlay {
+            let labels = graph.refs.get(&graph.commits[r].oid).cloned().unwrap_or_default();
+            let items = ref_items(&labels);
+            let color = lane_color(graph.rows[r].lane as usize);
+            let lp = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Middle, ui.scope_id().with("ref_overlay_layer")));
+            let h = items.len() as f32 * 22.0 + 6.0;
+            let bg = Rect::from_min_size(Pos2::new(cell.left() + 2.0, cell.top()), Vec2::new(cell.width() - 4.0, h));
+            lp.rect_filled(bg.expand(1.0), CornerRadius::same(6), pal.border);
+            lp.rect_filled(bg, CornerRadius::same(6), pal.panel);
+            for (i, it) in items.iter().enumerate() {
+                let y = bg.top() + 14.0 + i as f32 * 22.0;
+                let rect = paint_pill(&lp, ui, Pos2::new(bg.left() + 5.0, y), &it.name, &it.icons, color, bg.width() - 10.0, it.is_head);
+                pills.push(Pill { rect, label: it.primary.clone(), row: r, overlay: true });
+            }
+            overlay_rect = Some((r, bg.union(cell)));
+        }
+        ui.data_mut(|d| d.insert_temp(ui.scope_id().with("ref_overlay"), overlay_rect));
+        (resp, hovered, pills)
     });
 
     // ------------------------------------------------ interactions
-    let (resp, hovered) = out.inner;
+    let (resp, hovered, pills) = out.inner;
     let modifiers = ui.input(|i| i.modifiers);
-    drag_and_drop(tab, ui, cx, &resp, hovered, &graph);
+    drag_and_drop(tab, ui, cx, &resp, hovered, &graph, &pills);
     if resp.clicked() {
         match hovered {
             Some(Hit::Wip) => {
@@ -457,71 +489,95 @@ fn ref_icon(k: RefKind) -> &'static str {
         RefKind::RemoteBranch => icon::CLOUD,
         RefKind::Tag => icon::TAG,
         RefKind::Stash => icon::STASH,
-        RefKind::Head => "➤",
+        RefKind::Head => "\u{e5c8}",
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn draw_refs(ui: &Ui, painter: &egui::Painter, cols: Cols, y: f32, node_x: f32, labels: &[RefLabel], color: Color32, connect: bool, pal: &Palette) {
-    // merge local + remote with the same short name
-    let mut items: Vec<(String, String, bool)> = Vec::new(); // (icons, name, is_head)
+/// A label drawn on screen (for drag & drop hit testing).
+pub struct Pill {
+    rect: Rect,
+    label: RefLabel,
+    row: usize,
+    overlay: bool,
+}
+
+struct RefItem {
+    icons: String,
+    name: String,
+    is_head: bool,
+    primary: RefLabel,
+}
+
+/// Groups labels for display: a local branch and its remote counterpart share one pill.
+fn ref_items(labels: &[RefLabel]) -> Vec<RefItem> {
+    let mut items = Vec::new();
     let mut used_remote = vec![false; labels.len()];
     let mut sorted: Vec<&RefLabel> = labels.iter().collect();
     sorted.sort_by_key(|l| (!l.is_head, l.kind as u8));
     for l in &sorted {
-        match l.kind {
-            RefKind::LocalBranch | RefKind::Head => {
-                let mut icons = ref_icon(l.kind).to_string();
-                for (j, r) in labels.iter().enumerate() {
-                    if r.kind == RefKind::RemoteBranch && r.name.split_once('/').map(|x| x.1) == Some(l.name.as_str()) {
-                        used_remote[j] = true;
-                        icons = format!("{} {}", icon::COMPUTER, icon::CLOUD);
-                    }
+        if matches!(l.kind, RefKind::LocalBranch | RefKind::Head) {
+            let mut icons = ref_icon(l.kind).to_string();
+            for (j, r) in labels.iter().enumerate() {
+                if r.kind == RefKind::RemoteBranch && r.name.split_once('/').map(|x| x.1) == Some(l.name.as_str()) {
+                    used_remote[j] = true;
+                    icons = format!("{} {}", icon::COMPUTER, icon::CLOUD);
                 }
-                items.push((icons, l.name.clone(), l.is_head));
             }
-            _ => {}
+            items.push(RefItem { icons, name: l.name.clone(), is_head: l.is_head, primary: (*l).clone() });
         }
     }
     for (j, l) in labels.iter().enumerate() {
         if matches!(l.kind, RefKind::LocalBranch | RefKind::Head) || used_remote[j] {
             continue;
         }
-        items.push((ref_icon(l.kind).to_string(), l.name.clone(), false));
+        items.push(RefItem { icons: ref_icon(l.kind).to_string(), name: l.name.clone(), is_head: false, primary: l.clone() });
     }
+    items
+}
+
+/// Draws the labels of a row side by side; returns their rects and whether some are hidden.
+#[allow(clippy::too_many_arguments)]
+fn draw_refs(ui: &Ui, painter: &egui::Painter, cols: Cols, y: f32, node_x: f32, labels: &[RefLabel], color: Color32, connect: bool, _pal: &Palette, row: usize) -> (Vec<Pill>, bool) {
+    let items = ref_items(labels);
+    let mut out = Vec::new();
     if items.is_empty() {
-        return;
+        return (out, false);
     }
     let left = cols.refs.0 + 6.0;
-    let avail = cols.refs.1 - left - 8.0;
-    let extra = items.len() - 1;
-    let max_w = if extra > 0 { avail - 26.0 } else { avail };
+    let right = cols.refs.1 - 6.0;
     let clip = Rect::from_min_max(Pos2::new(cols.refs.0, y - ROW_H / 2.0), Pos2::new(cols.refs.1, y + ROW_H / 2.0));
     let p = painter.with_clip_rect(clip.intersect(ui.clip_rect()));
-    let (icons, name, is_head) = &items[0];
-    let rect = paint_pill(&p, ui, Pos2::new(left, y), name, icons, color, max_w, *is_head);
-    let mut end = rect.right();
-    if extra > 0 {
-        let r2 = Rect::from_min_size(Pos2::new(rect.right() + 3.0, y - 9.0), Vec2::new(22.0, 18.0));
+    let mut x = left;
+    let mut shown = 0;
+    let mut truncated = false;
+    for (i, it) in items.iter().enumerate() {
+        let remaining = items.len() - i - 1;
+        let reserve = if remaining > 0 { 28.0 } else { 0.0 };
+        let avail = right - x - reserve;
+        if avail < 40.0 && i > 0 {
+            break;
+        }
+        let rect = paint_pill(&p, ui, Pos2::new(x, y), &it.name, &it.icons, color, avail.max(40.0), it.is_head);
+        truncated |= rect.width() >= avail - 0.5;
+        out.push(Pill { rect, label: it.primary.clone(), row, overlay: false });
+        x = rect.right() + 4.0;
+        shown += 1;
+        if truncated {
+            break;
+        }
+    }
+    let hidden = items.len() - shown;
+    let mut end = x - 4.0;
+    if hidden > 0 {
+        let r2 = Rect::from_min_size(Pos2::new(x, y - 9.0), Vec2::new(24.0, 18.0));
         p.rect_filled(r2, CornerRadius::same(4), color.gamma_multiply(0.55));
-        p.text(r2.center(), Align2::CENTER_CENTER, format!("+{extra}"), FontId::proportional(11.0), Color32::WHITE);
+        p.text(r2.center(), Align2::CENTER_CENTER, format!("+{hidden}"), FontId::proportional(11.0), Color32::WHITE);
         end = r2.right();
     }
     if connect {
         painter.line_segment([Pos2::new(end, y), Pos2::new(node_x, y)], Stroke::new(1.5, color.gamma_multiply(0.7)));
     }
-    if let Some(pos) = ui.ctx().pointer_hover_pos() {
-        if clip.contains(pos) && (items.len() > 1 || rect.width() >= max_w) {
-            let all: Vec<String> = labels.iter().map(|l| format!("{} {}", ref_icon(l.kind), l.name)).collect();
-            egui::Tooltip::always_open(ui.ctx().clone(), ui.layer_id(), ui.scope_id().with(("reftip", y as i64)), egui::PopupAnchor::Pointer)
-                .show(|ui| {
-                    for a in all {
-                        ui.label(a);
-                    }
-                });
-        }
-    }
-    let _ = pal;
+    (out, hidden > 0 || truncated)
 }
 
 fn circle_points(c: Pos2, r: f32, n: usize) -> Vec<Pos2> {
@@ -579,7 +635,7 @@ fn header(ui: &mut Ui, cx: &mut Ctx, full: Rect, cols: Cols) {
     // column visibility menu
     let menu_rect = Rect::from_min_size(rect.right_top() - Vec2::new(22.0, 0.0), Vec2::new(22.0, HEADER_H));
     ui.scope_builder(egui::UiBuilder::new().max_rect(menu_rect), |ui| {
-        ui.menu_button(RichText::new("⚙").size(11.0), |ui| {
+        ui.menu_button(RichText::new("\u{e429}").size(11.0), |ui| {
             let c = &mut cx.settings.columns;
             ui.checkbox(&mut c.show_refs, "Branch / Tag");
             ui.checkbox(&mut c.show_graph, "Graph");
@@ -626,16 +682,16 @@ fn search_bar(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
                     tab.select_commit(oid, cx.jobs);
                 }
             };
-            if ui.small_button("⏶").clicked() {
+            if ui.small_button("\u{e316}").clicked() {
                 go(tab, -1);
             }
-            if ui.small_button("⏷").clicked() || enter {
+            if ui.small_button("\u{e5cf}").clicked() || enter {
                 go(tab, 1);
                 if enter {
                     tab.graph_ui.search_focus = true;
                 }
             }
-            if ui.input(|i| i.key_pressed(egui::Key::Escape)) || ui.small_button("✖").clicked() {
+            if ui.input(|i| i.key_pressed(egui::Key::Escape)) || ui.small_button("\u{e5cd}").clicked() {
                 tab.graph_ui.search_open = false;
                 tab.graph_ui.search.clear();
                 tab.graph_ui.matches.clear();
@@ -655,10 +711,16 @@ fn best_label(labels: &[RefLabel]) -> Option<RefLabel> {
 }
 
 /// GitKraken-style drag & drop of a branch label onto another one.
-fn drag_and_drop(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx, resp: &egui::Response, hovered: Option<Hit>, graph: &crate::git::Graph) {
+fn drag_and_drop(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx, resp: &egui::Response, hovered: Option<Hit>, graph: &crate::git::Graph, pills: &[Pill]) {
     let pal = cx.pal;
+    let ptr = ui.ctx().pointer_latest_pos();
+    // overlay pills first (they are drawn on top)
+    let pill_at = |p: Pos2| pills.iter().filter(|x| x.overlay).chain(pills.iter().filter(|x| !x.overlay)).find(|x| x.rect.expand(2.0).contains(p));
     if resp.drag_started() {
-        if let Some(Hit::Ref(r)) = hovered {
+        let start = ui.input(|i| i.pointer.press_origin()).or(ptr);
+        if let Some(pill) = start.and_then(|p| pill_at(p)) {
+            tab.graph_ui.drag_src = Some((pill.label.clone(), pill.row));
+        } else if let Some(Hit::Ref(r)) = hovered {
             if let Some(l) = graph.refs.get(&graph.commits[r].oid).and_then(|ls| best_label(ls)) {
                 tab.graph_ui.drag_src = Some((l, r));
             }
@@ -669,19 +731,35 @@ fn drag_and_drop(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx, resp: &egui::Resp
             let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("drag_pill")));
             paint_pill(&painter, ui, p + Vec2::new(12.0, 0.0), &src.name, ref_icon(src.kind), lane_color(graph.rows[src_row].lane as usize), 260.0, true);
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+            if let Some(pill) = pill_at(p).filter(|x| x.label.full != src.full) {
+                painter.rect_stroke(pill.rect.expand(2.0), CornerRadius::same(5), Stroke::new(2.0, pal.accent), egui::StrokeKind::Outside);
+            }
         }
-        if resp.drag_stopped() {
+        if resp.drag_stopped() || ui.input(|i| i.pointer.any_released()) {
             tab.graph_ui.drag_src = None;
-            let target = match hovered {
-                Some(Hit::Ref(t)) | Some(Hit::Row(t)) if t != src_row => graph.refs.get(&graph.commits[t].oid).and_then(|ls| best_label(ls)),
-                _ => None,
+            let p = ptr.unwrap_or_default();
+            let target: Option<(RefLabel, usize)> = match pill_at(p) {
+                Some(pill) if pill.label.full != src.full => Some((pill.label.clone(), pill.row)),
+                Some(_) => None,
+                None => match hovered {
+                    Some(Hit::Ref(t)) | Some(Hit::Row(t)) if t != src_row => graph.refs.get(&graph.commits[t].oid).and_then(|ls| best_label(ls)).map(|l| (l, t)),
+                    _ => None,
+                },
             };
-            if let (Some(t), Some(p)) = (target, ui.ctx().pointer_interact_pos()) {
-                tab.graph_ui.drop_menu = Some((src, t, p));
+            if let Some((dst, row)) = target {
+                let oid = graph.commits[row].oid;
+                tab.graph_ui.drop_menu = Some(crate::tab::DropMenu {
+                    src,
+                    dst,
+                    dst_all: graph.refs.get(&oid).cloned().unwrap_or_default(),
+                    dst_oid: oid,
+                    pos: p,
+                });
             }
         }
     }
-    let Some((src, dst, pos)) = tab.graph_ui.drop_menu.clone() else { return };
+    let Some(menu) = tab.graph_ui.drop_menu.clone() else { return };
+    let (src, dst, pos) = (menu.src.clone(), menu.dst.clone(), menu.pos);
     let head = tab.head_branch().map(|s| s.to_string());
     let mut close = false;
     let area = egui::Area::new(egui::Id::unique(("drop_menu", tab.id))).order(egui::Order::Foreground).fixed_pos(pos).show(ui.ctx(), |ui| {
@@ -733,6 +811,44 @@ fn drag_and_drop(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx, resp: &egui::Resp
                     })
                 });
                 close = true;
+            }
+            // push a local branch onto a remote branch
+            if src.kind == RefKind::LocalBranch {
+                for rl in menu.dst_all.iter().filter(|l| l.kind == RefKind::RemoteBranch) {
+                    if let Some((remote, rb)) = rl.name.split_once('/') {
+                        if ui.button(format!("{} Push {} to {}", icon::PUSH, src.name, rl.name)).clicked() {
+                            let has_upstream = tab.info.as_ref().and_then(|i| i.local.iter().find(|b| b.name == src.name)).map(|b| b.upstream.is_some()).unwrap_or(false);
+                            tab.push_to(cx.jobs, cx.settings, remote.to_string(), src.name.clone(), rb.to_string(), false, !has_upstream);
+                            close = true;
+                        }
+                    }
+                }
+            }
+            if src_is_head && menu.dst_oid != tab.head_oid().unwrap_or(menu.dst_oid) {
+                if ui.button(format!("Interactive rebase {} onto {}", src.name, dst.name)).clicked() {
+                    super::rebase_view::start(tab, cx, menu.dst_oid, dst.name.clone());
+                    close = true;
+                }
+                ui.menu_button(format!("Reset {} to this commit", src.name), |ui| {
+                    for (m, label) in [
+                        (crate::git::ops::ResetMode::Soft, "Soft — keep all changes"),
+                        (crate::git::ops::ResetMode::Mixed, "Mixed — keep working copy"),
+                        (crate::git::ops::ResetMode::Hard, "Hard — discard all changes"),
+                    ] {
+                        if ui.button(label).clicked() {
+                            if m == crate::git::ops::ResetMode::Hard && cx.settings.confirm_dangerous {
+                                tab.dialog = Some(super::dialogs::TabDialog::Confirm {
+                                    title: "Hard reset".into(),
+                                    text: format!("Reset {} to {} and discard all uncommitted changes?", src.name, dst.name),
+                                    action: super::dialogs::ConfirmAction::Reset(menu.dst_oid, m),
+                                });
+                            } else {
+                                tab.reset(cx.jobs, menu.dst_oid, m);
+                            }
+                            close = true;
+                        }
+                    }
+                });
             }
             let src_branch = match src.kind {
                 RefKind::LocalBranch => Some(src.name.clone()),

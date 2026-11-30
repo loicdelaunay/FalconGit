@@ -115,6 +115,7 @@ impl FalconApp {
             let ctx = ctx.clone();
             git::remote::set_repaint_hook(move || ctx.request_repaint());
         }
+        theme::install_fonts(&ctx);
         ctx.set_visuals_of(egui::Theme::Dark, theme::visuals(&theme::palette(true)));
         ctx.set_visuals_of(egui::Theme::Light, theme::visuals(&theme::palette(false)));
         ctx.all_styles_mut(|s| {

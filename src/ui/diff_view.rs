@@ -57,7 +57,7 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
                 ui.label(RichText::new(format!("-{}", f.deletions)).color(pal.error).size(11.5));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("✖").on_hover_text("Close (Esc)").clicked() {
+                if ui.button("\u{e5cd}").on_hover_text("Close (Esc)").clicked() {
                     act = Some(Act::Close);
                 }
                 ui.separator();
@@ -391,6 +391,7 @@ fn unified_view(ui: &mut Ui, d: &mut DiffState, pal: &Palette, tab_size: usize, 
     let shift = ui.input(|i| i.modifiers.shift);
     let mut click: Option<(usize, usize)> = None;
     let pairs_cache: Vec<Vec<Option<usize>>> = f.hunks.iter().map(pairs).collect();
+    ui.spacing_mut().item_spacing.y = 0.0;
     egui::ScrollArea::both().id_salt("diff_scroll").auto_shrink([false, false]).show_rows(ui, LINE_H, rows.len(), |ui, range| {
         ui.spacing_mut().item_spacing.y = 0.0;
         for i in range {
@@ -489,6 +490,7 @@ fn split_view(ui: &mut Ui, d: &mut DiffState, pal: &Palette, tab_size: usize, ca
     }
     let shift = ui.input(|i| i.modifiers.shift);
     let mut click: Option<(usize, usize)> = None;
+    ui.spacing_mut().item_spacing.y = 0.0;
     egui::ScrollArea::vertical().id_salt("diff_split").auto_shrink([false, false]).show_rows(ui, LINE_H, rows.len(), |ui, range| {
         ui.spacing_mut().item_spacing.y = 0.0;
         let w = ui.available_width();

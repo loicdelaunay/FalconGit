@@ -78,7 +78,7 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
             ui.label(RichText::new("Merge conflict").strong().color(pal.warn));
             ui.label(RichText::new(&m.path).strong());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("✖ Close").clicked() {
+                if ui.button("\u{e5cd} Close").clicked() {
                     close = true;
                 }
                 let unresolved = m.choices.iter().filter(|c| **c == Choice::Unresolved).count();

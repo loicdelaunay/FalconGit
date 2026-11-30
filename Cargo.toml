@@ -45,7 +45,7 @@ opt-level = 1
 opt-level = 2
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_Security_Credentials"] }
 
 [build-dependencies]
 embed-resource = "3"

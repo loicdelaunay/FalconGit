@@ -1,5 +1,6 @@
 pub mod cli;
 pub mod conflict;
+pub mod credhelper;
 pub mod diff;
 pub mod graph;
 pub mod history;

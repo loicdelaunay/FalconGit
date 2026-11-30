@@ -199,6 +199,8 @@ pub enum ChangeKind {
     Untracked,
     Conflicted,
     Copied,
+    /// file not changed by the commit ("View all files")
+    Unchanged,
 }
 
 impl ChangeKind {
@@ -212,6 +214,7 @@ impl ChangeKind {
             ChangeKind::Untracked => "+",
             ChangeKind::Conflicted => "!",
             ChangeKind::Copied => "C",
+            ChangeKind::Unchanged => " ",
         }
     }
 }

@@ -214,14 +214,18 @@ fn file_list(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx, files: &[FileChange],
             if !leaf {
                 ui.horizontal(|ui| {
                     ui.add_space(6.0 + depth as f32 * 14.0);
-                    ui.label(RichText::new(format!("🗁 {name}")).color(cx.pal.text_weak));
+                    ui.label(RichText::new(format!("\u{e2c8} {name}")).color(cx.pal.text_weak));
                 });
                 continue;
             }
             let f = &files[idx];
             let (resp, _) = file_row(ui, f, is_open(tab, &f.path, &src), cx, Some(depth), None);
             if resp.clicked() {
-                tab.open_diff(src.clone(), f, false, cx.settings, cx.jobs);
+                if f.kind == ChangeKind::Unchanged {
+                    super::blame_view::open_blame(tab, cx, f.path.clone(), at);
+                } else {
+                    tab.open_diff(src.clone(), f, false, cx.settings, cx.jobs);
+                }
             }
             let f2 = f.clone();
             resp.context_menu(|ui| file_context_menu(tab, ui, cx, &f2, at, None));
@@ -230,7 +234,11 @@ fn file_list(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx, files: &[FileChange],
         for f in files {
             let (resp, _) = file_row(ui, f, is_open(tab, &f.path, &src), cx, None, None);
             if resp.clicked() {
-                tab.open_diff(src.clone(), f, false, cx.settings, cx.jobs);
+                if f.kind == ChangeKind::Unchanged {
+                    super::blame_view::open_blame(tab, cx, f.path.clone(), at);
+                } else {
+                    tab.open_diff(src.clone(), f, false, cx.settings, cx.jobs);
+                }
             }
             let f2 = f.clone();
             resp.context_menu(|ui| file_context_menu(tab, ui, cx, &f2, at, None));
@@ -262,7 +270,7 @@ fn commit(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx, oid: Oid) {
                 }
             });
             ui.add_space(6.0);
-            ui.add(egui::Label::new(RichText::new(&d.summary).size(15.0).strong()).wrap());
+            ui.add(egui::Label::new(RichText::new(&d.summary).font(crate::theme::medium(15.5))).wrap());
             if !d.body.is_empty() {
                 ui.add_space(4.0);
                 ui.add(egui::Label::new(RichText::new(&d.body).color(pal.text)).wrap());
@@ -316,8 +324,33 @@ fn commit(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx, oid: Oid) {
                 });
             });
         });
+        egui::Frame::new().inner_margin(egui::Margin::symmetric(10, 0)).show(ui, |ui| {
+            if ui.checkbox(&mut tab.view_all_files, "View all files").changed() && tab.view_all_files {
+                tab.file_tree_view = true;
+            }
+        });
         ui.spacing_mut().item_spacing.y = 0.0;
-        let files = d.files.clone();
+        let mut files = d.files.clone();
+        if tab.view_all_files {
+            tab.ensure_all_files(oid, cx.jobs);
+            match &tab.all_files {
+                Some((o, all)) if *o == oid => {
+                    let changed: std::collections::HashSet<&str> = files.iter().map(|f| f.path.as_str()).collect();
+                    let extra: Vec<FileChange> = all
+                        .iter()
+                        .filter(|p| !changed.contains(p.as_str()))
+                        .map(|p| FileChange { path: p.clone(), old_path: None, kind: ChangeKind::Unchanged, additions: 0, deletions: 0 })
+                        .collect();
+                    files.extend(extra);
+                }
+                _ => {
+                    ui.horizontal(|ui| {
+                        ui.add_space(12.0);
+                        ui.spinner();
+                    });
+                }
+            }
+        }
         file_list(tab, ui, cx, &files, DiffSource::Commit(oid), Some(oid));
     });
 }
@@ -469,7 +502,7 @@ fn staged_list(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx, files: &[FileChange
             if !leaf {
                 let r = ui.horizontal(|ui| {
                     ui.add_space(6.0 + depth as f32 * 14.0);
-                    ui.label(RichText::new(format!("🗁 {name}")).color(cx.pal.text_weak));
+                    ui.label(RichText::new(format!("\u{e2c8} {name}")).color(cx.pal.text_weak));
                 });
                 let dir_files: Vec<String> = files.iter().filter(|f| f.path.starts_with(&format!("{full}/"))).map(|f| f.path.clone()).collect();
                 r.response.interact(Sense::click()).context_menu(|ui| {
@@ -563,7 +596,7 @@ fn commit_box(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
             }
         }
         if cx.settings.identity_for(&tab.path).is_none() && tab.info.as_ref().map(|i| !i.has_identity).unwrap_or(false) {
-            ui.label(RichText::new("⚠ No Git identity: set a name and e-mail in Preferences > Profiles").color(pal.warn).size(11.0));
+            ui.label(RichText::new("\u{f083} No Git identity: set a name and e-mail in Preferences > Profiles").color(pal.warn).size(11.0));
         }
         let _ = Some(Selection::Wip);
     });

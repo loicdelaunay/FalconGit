@@ -15,7 +15,7 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
         // repository picker
         ui.vertical(|ui| {
             ui.label(RichText::new("repository").size(10.0).color(pal.text_weak));
-            ui.menu_button(RichText::new(format!("{} ⏷", tab.name)).strong().size(13.5), |ui| {
+            ui.menu_button(RichText::new(format!("{} \u{e5cf}", tab.name)).strong().size(13.5), |ui| {
                 ui.set_min_width(260.0);
                 if ui.button(format!("{} Open repository…", icon::FOLDER)).clicked() {
                     if let Some(p) = rfd::FileDialog::new().pick_folder() {
@@ -23,11 +23,11 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
                     }
                     ui.close();
                 }
-                if ui.button("⬇ Clone repository…").clicked() {
+                if ui.button("\u{f090} Clone repository…").clicked() {
                     cx.actions.push(Action::ShowWelcome(super::welcome::WelcomePage::Clone));
                     ui.close();
                 }
-                if ui.button("✚ Init repository…").clicked() {
+                if ui.button("\u{e2cc} Init repository…").clicked() {
                     cx.actions.push(Action::ShowWelcome(super::welcome::WelcomePage::Init));
                     ui.close();
                 }
@@ -50,7 +50,7 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
             let head = tab.head_branch().map(|s| s.to_string()).unwrap_or_else(|| {
                 tab.head_oid().map(|o| format!("detached {}", &o.to_string()[..7])).unwrap_or_else(|| "—".into())
             });
-            ui.menu_button(RichText::new(format!("{head} ⏷")).strong().size(13.5), |ui| {
+            ui.menu_button(RichText::new(format!("{head} \u{e5cf}")).strong().size(13.5), |ui| {
                 ui.set_min_width(260.0);
                 let id = ui.scope_id().with("branch_filter");
                 let mut filter: String = ui.data_mut(|d| d.get_temp(id).unwrap_or_default());
@@ -67,7 +67,7 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
                         if !f.is_empty() && !b.to_lowercase().contains(&f) {
                             continue;
                         }
-                        let label = if is_head { format!("✔ {b}") } else { format!("   {b}") };
+                        let label = if is_head { format!("\u{e668} {b}") } else { format!("   {b}") };
                         if ui.button(label).clicked() {
                             if !is_head {
                                 let auto = cx.settings.auto_stash_on_checkout;
@@ -105,7 +105,7 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
             let m = tab.pull_mode;
             tab.pull(cx.jobs, cx.settings, m);
         }
-        ui.menu_button(RichText::new("⏷").size(10.0), |ui| {
+        ui.menu_button(RichText::new("\u{e5cf}").size(10.0), |ui| {
             if ui.button(format!("{} Fetch All", icon::FETCH)).clicked() {
                 tab.fetch_all(cx.jobs, cx.settings, false);
                 ui.close();
@@ -151,7 +151,7 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
             if ui.response().secondary_clicked() {
                 cx.actions.push(Action::OpenTerminal(tab.workdir()));
             }
-            ui.menu_button(RichText::new("⋯").size(18.0), |ui| {
+            ui.menu_button(RichText::new("\u{e5d3}").size(18.0), |ui| {
                 more_menu(tab, ui, cx);
             });
             if tool_button(ui, icon::SEARCH, "Search", true, &pal).on_hover_text("Search commits (Ctrl+F)").clicked() {
@@ -173,7 +173,7 @@ pub fn pull_mode_label(m: PullMode) -> &'static str {
 
 fn more_menu(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
     ui.set_min_width(240.0);
-    if ui.button("⟳ Refresh (F5)").clicked() {
+    if ui.button("\u{e5d5} Refresh (F5)").clicked() {
         tab.refresh(cx.jobs, cx.settings, true);
         ui.close();
     }
@@ -185,7 +185,7 @@ fn more_menu(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
         cx.actions.push(Action::OpenTerminal(tab.workdir()));
         ui.close();
     }
-    if ui.button("📝 Activity log").clicked() {
+    if ui.button("\u{ef6e} Activity log").clicked() {
         tab.show_log = true;
         tab.show_terminal = false;
         ui.close();
@@ -253,15 +253,15 @@ fn more_menu(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
         }
     });
     ui.separator();
-    if ui.button("➕ Add remote…").clicked() {
+    if ui.button("\u{e145} Add remote…").clicked() {
         tab.dialog = Some(TabDialog::AddRemote { name: String::new(), url: String::new(), push_url: String::new() });
         ui.close();
     }
-    if ui.button("📦 Add submodule…").clicked() {
+    if ui.button("\u{e1a1} Add submodule…").clicked() {
         tab.dialog = Some(TabDialog::AddSubmodule { url: String::new(), path: String::new() });
         ui.close();
     }
-    if ui.button("🌲 Add worktree…").clicked() {
+    if ui.button("\u{e97a} Add worktree…").clicked() {
         tab.dialog = Some(TabDialog::AddWorktree { name: String::new(), path: String::new(), branch: String::new() });
         ui.close();
     }
