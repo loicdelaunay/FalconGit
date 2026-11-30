@@ -119,13 +119,13 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
         let last = ((viewport.max.y / ROW_H).ceil() as usize).min(n_rows);
         let width = ui.max_rect().width();
         let vis = Rect::from_min_size(origin + Vec2::new(0.0, first as f32 * ROW_H), Vec2::new(width, (last - first) as f32 * ROW_H));
-        let resp = ui.interact(vis, ui.scope_id().with("graph_rows"), Sense::click());
+        let resp = ui.interact(vis, ui.scope_id().with("graph_rows"), Sense::click_and_drag());
         let painter = ui.painter().clone();
         let yc = |view_row: usize| origin.y + view_row as f32 * ROW_H + ROW_H / 2.0;
         let lane_x = |lane: u16| cols.graph.0 + 14.0 + lane as f32 * LANE_W;
 
         // ------------------------------------------------ hit testing
-        let pointer = resp.hover_pos();
+        let pointer = ui.ctx().pointer_latest_pos().filter(|p| vis.contains(*p) && ui.clip_rect().contains(*p));
         let mut hovered: Option<Hit> = None;
         if let Some(p) = pointer {
             let vr = ((p.y - origin.y) / ROW_H).floor() as usize;
@@ -327,6 +327,7 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
     // ------------------------------------------------ interactions
     let (resp, hovered) = out.inner;
     let modifiers = ui.input(|i| i.modifiers);
+    drag_and_drop(tab, ui, cx, &resp, hovered, &graph);
     if resp.clicked() {
         match hovered {
             Some(Hit::Wip) => {
@@ -641,4 +642,121 @@ fn search_bar(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
             }
         });
     });
+}
+
+fn best_label(labels: &[RefLabel]) -> Option<RefLabel> {
+    labels
+        .iter()
+        .find(|l| l.kind == RefKind::LocalBranch && l.is_head)
+        .or_else(|| labels.iter().find(|l| l.kind == RefKind::LocalBranch))
+        .or_else(|| labels.iter().find(|l| l.kind == RefKind::RemoteBranch))
+        .or_else(|| labels.iter().find(|l| l.kind == RefKind::Tag))
+        .cloned()
+}
+
+/// GitKraken-style drag & drop of a branch label onto another one.
+fn drag_and_drop(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx, resp: &egui::Response, hovered: Option<Hit>, graph: &crate::git::Graph) {
+    let pal = cx.pal;
+    if resp.drag_started() {
+        if let Some(Hit::Ref(r)) = hovered {
+            if let Some(l) = graph.refs.get(&graph.commits[r].oid).and_then(|ls| best_label(ls)) {
+                tab.graph_ui.drag_src = Some((l, r));
+            }
+        }
+    }
+    if let Some((src, src_row)) = tab.graph_ui.drag_src.clone() {
+        if let Some(p) = ui.ctx().pointer_interact_pos() {
+            let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("drag_pill")));
+            paint_pill(&painter, ui, p + Vec2::new(12.0, 0.0), &src.name, ref_icon(src.kind), lane_color(graph.rows[src_row].lane as usize), 260.0, true);
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        }
+        if resp.drag_stopped() {
+            tab.graph_ui.drag_src = None;
+            let target = match hovered {
+                Some(Hit::Ref(t)) | Some(Hit::Row(t)) if t != src_row => graph.refs.get(&graph.commits[t].oid).and_then(|ls| best_label(ls)),
+                _ => None,
+            };
+            if let (Some(t), Some(p)) = (target, ui.ctx().pointer_interact_pos()) {
+                tab.graph_ui.drop_menu = Some((src, t, p));
+            }
+        }
+    }
+    let Some((src, dst, pos)) = tab.graph_ui.drop_menu.clone() else { return };
+    let head = tab.head_branch().map(|s| s.to_string());
+    let mut close = false;
+    let area = egui::Area::new(egui::Id::unique(("drop_menu", tab.id))).order(egui::Order::Foreground).fixed_pos(pos).show(ui.ctx(), |ui| {
+        egui::Frame::popup(ui.style()).show(ui, |ui| {
+            ui.set_min_width(260.0);
+            ui.label(RichText::new(format!("{} → {}", src.name, dst.name)).color(pal.text_weak).size(11.0));
+            ui.separator();
+            let src_rev = if src.kind == RefKind::RemoteBranch { format!("refs/remotes/{}", src.name) } else { src.full.clone() };
+            let dst_is_head = dst.kind == RefKind::LocalBranch && Some(&dst.name) == head.as_ref();
+            let src_is_head = src.kind == RefKind::LocalBranch && Some(&src.name) == head.as_ref();
+            if dst_is_head && ui.button(format!("Merge {} into {}", src.name, dst.name)).clicked() {
+                tab.merge(cx.jobs, cx.settings, src_rev.clone(), false, false);
+                close = true;
+            }
+            if src_is_head {
+                let dst_rev = if dst.kind == RefKind::RemoteBranch { format!("refs/remotes/{}", dst.name) } else { dst.full.clone() };
+                if ui.button(format!("Merge {} into {}", dst.name, src.name)).clicked() {
+                    tab.merge(cx.jobs, cx.settings, dst_rev, false, false);
+                    close = true;
+                }
+                if ui.button(format!("Rebase {} onto {}", src.name, dst.name)).clicked() {
+                    tab.rebase(cx.jobs, cx.settings, dst.name.clone());
+                    close = true;
+                }
+            }
+            if dst_is_head && ui.button(format!("Rebase {} onto {}", dst.name, src.name)).clicked() {
+                tab.rebase(cx.jobs, cx.settings, src.name.clone());
+                close = true;
+            }
+            if dst.kind == RefKind::LocalBranch {
+                if let Some(oid) = graph.refs.iter().find(|(_, ls)| ls.iter().any(|l| l.full == src.full)).map(|(o, _)| *o) {
+                    if ui.button(format!("Fast-forward {} to {}", dst.name, src.name)).clicked() {
+                        tab.fast_forward_branch(cx.jobs, dst.name.clone(), oid);
+                        close = true;
+                    }
+                }
+            }
+            if !dst_is_head && dst.kind == RefKind::LocalBranch && ui.button(format!("Checkout {} and merge {}", dst.name, src.name)).clicked() {
+                let (d, s) = (dst.name.clone(), src_rev.clone());
+                let ident = cx.settings.identity_for(&tab.path);
+                tab.op(cx.jobs, format!("Merge {} into {}", src.name, dst.name), move |r, _| {
+                    crate::git::ops::checkout_branch(r, &d, false)?;
+                    let id = ident.as_ref().map(|(a, b)| (a.as_str(), b.as_str()));
+                    let out = crate::git::ops::merge(r, &s, false, false, id)?;
+                    Ok(crate::tab::Done {
+                        message: Some(format!("{out:?}")),
+                        conflicts: out == crate::git::ops::MergeOutcome::Conflicts,
+                        ..Default::default()
+                    })
+                });
+                close = true;
+            }
+            let src_branch = match src.kind {
+                RefKind::LocalBranch => Some(src.name.clone()),
+                RefKind::RemoteBranch => src.name.split_once('/').map(|x| x.1.to_string()),
+                _ => None,
+            };
+            let dst_branch = match dst.kind {
+                RefKind::LocalBranch => Some(dst.name.clone()),
+                RefKind::RemoteBranch => dst.name.split_once('/').map(|x| x.1.to_string()),
+                _ => None,
+            };
+            if let (Some(sb), Some(db)) = (src_branch, dst_branch) {
+                if ui.button(format!("{} Start a pull request from {sb} to {db}", icon::PR)).clicked() {
+                    tab.dialog = super::integrations_ui::create_pr_dialog(tab, cx.settings, &sb, Some(&db));
+                    close = true;
+                }
+            }
+            ui.separator();
+            if ui.button("Cancel").clicked() {
+                close = true;
+            }
+        });
+    });
+    if close || (area.response.clicked_elsewhere() && ui.input(|i| i.pointer.any_pressed())) || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        tab.graph_ui.drop_menu = None;
+    }
 }

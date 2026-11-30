@@ -65,7 +65,7 @@ fn section(tab: &mut RepoTab, ui: &mut Ui, key: &str, title: &str, count: usize,
     let r = section_header(ui, title, count, collapsed, pal);
     let mut add_clicked = false;
     if let Some(tip) = add {
-        let br = egui::Rect::from_center_size(r.rect.right_center() - Vec2::new(34.0, 0.0), Vec2::new(18.0, 18.0));
+        let br = egui::Rect::from_center_size(r.rect.right_center() - Vec2::new(52.0, 0.0), Vec2::new(18.0, 18.0));
         let b = ui.interact(br, ui.scope_id().with(("sec_add", key)), Sense::click()).on_hover_text(tip);
         let c = if b.hovered() { pal.accent } else { pal.text_weak };
         ui.painter().text(br.center(), Align2::CENTER_CENTER, "＋", FontId::proportional(14.0), c);

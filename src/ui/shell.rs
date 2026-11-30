@@ -164,6 +164,7 @@ fn repo_view(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx, global_busy: &[crate:
             CenterView::Merge(_) => super::merge_tool::show(tab, ui, cx),
             CenterView::Rebase(_) => super::rebase_view::show(tab, ui, cx),
             CenterView::Pr(_) | CenterView::Issue(_) => super::integrations_ui::show_center(tab, ui, cx),
+            CenterView::Editor(_) => super::editor::show(tab, ui, cx),
         }
     });
 

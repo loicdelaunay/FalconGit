@@ -87,6 +87,14 @@ pub enum CenterView {
     Rebase(Box<RebaseState>),
     Pr(Box<crate::ui::integrations_ui::PrView>),
     Issue(Box<crate::ui::integrations_ui::IssueView>),
+    Editor(Box<EditorState>),
+}
+
+pub struct EditorState {
+    pub path: String,
+    pub content: String,
+    pub original: String,
+    pub error: Option<String>,
 }
 
 impl CenterView {
@@ -184,6 +192,10 @@ pub struct GraphUi {
     pub matches: Vec<usize>,
     pub match_idx: usize,
     pub scroll_to_row: Option<usize>,
+    /// ref being dragged in the graph (label, row)
+    pub drag_src: Option<(crate::git::RefLabel, usize)>,
+    /// drop menu: (source ref, target ref, position)
+    pub drop_menu: Option<(crate::git::RefLabel, crate::git::RefLabel, egui::Pos2)>,
 }
 
 pub struct RepoTab {
@@ -265,6 +277,8 @@ impl RepoTab {
                 matches: Vec::new(),
                 match_idx: 0,
                 scroll_to_row: None,
+                drag_src: None,
+                drop_menu: None,
             },
             dialog: None,
             last_fetch: Instant::now(),

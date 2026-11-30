@@ -1,0 +1,171 @@
+# 🦅 FalconGit
+
+Client Git de bureau **natif, rapide et autonome**, écrit en Rust, qui reprend l'ergonomie et les
+fonctionnalités de GitKraken — **sans aucune fonction cloud ni IA**. L'application tient dans
+**un seul exécutable** (`FalconGit.exe` sous Windows, ~13 Mo) : pas d'installateur, pas d'Electron,
+pas de runtime, pas de DLL à côté.
+
+- Interface : [egui](https://github.com/emilk/egui) 0.37 (rendu GPU OpenGL, mode immédiat)
+- Moteur Git : [libgit2](https://libgit2.org) via `git2` (compilé et lié statiquement, OpenSSL/libssh2 inclus)
+- Connecteurs : API REST (jetons personnels) via `ureq` + rustls
+
+## Fonctionnalités
+
+### Dépôts
+- Onglets multiples (un dépôt par onglet), restaurés au démarrage, dépôts récents
+- Ouvrir / **Cloner** (HTTPS ou SSH, sous-modules récursifs, navigateur des dépôts de vos comptes
+  GitHub / GitLab / Bitbucket / Azure DevOps) / **Initialiser** (branche par défaut, gabarits `.gitignore`,
+  licences MIT / Apache-2.0 / GPL-3.0 / BSD-3 / ISC / Unlicense, README)
+- Surveillance du système de fichiers (rafraîchissement automatique), **auto-fetch** périodique
+
+### Graphe de commits
+- Graphe coloré par lanes (courbes de Bézier façon GitKraken), avatars, nœuds de merge, nœuds de stash
+- Colonnes **Branche/Tag · Graphe · Message · Auteur · Date · SHA** redimensionnables / masquables
+- Pastilles de branches (local + distant fusionnés), tags, HEAD détaché, « +N » avec infobulle
+- Ligne **// WIP** avec compteurs de modifications
+- Rendu virtualisé (seules les lignes visibles sont dessinées) — 20 000 commits par défaut, « charger plus »
+- Recherche (Ctrl+F) par message, auteur, e-mail ou SHA ; navigation clavier ↑/↓
+- Sélection de deux commits (Ctrl/Maj+clic) pour **comparer**
+- Masquer / « solo » des branches
+
+### Panneau gauche
+Branches locales (arborescence par dossiers `feature/…`, ahead/behind), remotes, **Pull Requests**,
+**Issues** (fournisseur Git + Jira/Trello), tags, stashes, sous-modules, worktrees, Git Flow,
+filtre global. Double-clic = checkout ; clic droit = menus contextuels complets.
+
+### Panneau de droite
+- Détails du commit : message, auteur/committer, signature, parents, fichiers (vue chemin ou arbre, +/−)
+- **Zone de staging** : fichiers non indexés / indexés / en conflit, stage/unstage par fichier ou dossier,
+  tout indexer, discard, ignorer (`.gitignore`), stash d'un fichier, résumé + description,
+  compteur de longueur, **amend**, Ctrl+Entrée pour commiter
+
+### Diff
+- Modes **Hunk**, **Inline** (fichier complet) et **Split** (côte à côte)
+- Surlignage intra-ligne des mots modifiés
+- **Stage / unstage / discard par hunk ou par ligne** (clic dans la gouttière, Maj+clic pour une plage)
+- Historique du fichier (avec suivi des renommages) et **blame**
+
+### Opérations Git
+Checkout (branches, branches distantes avec suivi, commits, tags), créer / renommer / supprimer des
+branches (y compris sur le remote), upstream, fast-forward, **merge** (ff / no-ff / ff-only),
+**rebase**, **rebase interactif** (pick, reword, squash, fixup, drop, réordonnancement par glisser-déposer —
+exécuté en mémoire : en cas de conflit rien n'est modifié), cherry-pick, revert, reset soft/mixed/hard,
+tags légers / annotés (+ push / suppression distante), stash (message, fichiers non suivis, keep-index),
+apply / pop / drop, remotes (ajout depuis la liste des forks), sous-modules, worktrees, **Git Flow**
+(init, start/finish feature/release/hotfix), **Git LFS** (via `git lfs`), édition du dernier message,
+restauration d'un fichier à un commit.
+
+- **Fetch / Pull (ff si possible, ff-only, rebase) / Push** (avec choix de l'upstream, proposition de
+  force push en cas de rejet), suppression de branches distantes
+- **Undo / Redo** (commit, checkout, création/suppression de branche, tag, reset, merge, discard…)
+- **Résolution de conflits** intégrée (A / B / A+B / B+A, sortie éditable) ou outil externe ; abort / continue / skip
+- Signature des commits **GPG ou SSH**
+- Profils d'identité multiples
+
+### Authentification
+Agent SSH, clé configurée ou clés par défaut (`id_ed25519`, `id_ecdsa`, `id_rsa`), phrases de passe
+demandées à la volée, vérification `known_hosts` avec confirmation des nouveaux hôtes, helpers de
+credentials Git, jetons des intégrations, invite utilisateur/mot de passe avec mémorisation.
+Option pour utiliser le `git` du système (et donc Git Credential Manager) pour les opérations réseau.
+Génération de clé SSH ed25519 et **ajout de la clé publique à votre compte** GitHub/GitLab/Bitbucket.
+
+### Connecteurs (sans cloud intermédiaire)
+| Service | Dépôts / clone | Pull Requests | Issues | Clé SSH |
+|---|---|---|---|---|
+| GitHub & GitHub Enterprise | ✔ | liste, détail, checks, reviews, commentaires, approbation, merge (merge/squash/rebase), fermeture, création, checkout (forks inclus) | ✔ | ✔ |
+| GitLab & GitLab Self-Managed | ✔ | ✔ (merge requests) | ✔ | ✔ |
+| Bitbucket Cloud | ✔ | ✔ | ✔ | ✔ |
+| Bitbucket Server / Data Center | ✔ | ✔ | — | ✔ |
+| Azure DevOps | ✔ | ✔ | Work items | (page web) |
+| Jira (Cloud / Server) | — | — | ✔ (projets, commentaires, création, branche depuis issue) | — |
+| Trello | — | — | ✔ (tableaux, cartes) | — |
+
+Les jetons sont stockés localement (chiffrés avec DPAPI sous Windows, fichier `0600` ailleurs) et ne sont
+envoyés qu'au service configuré.
+
+### Divers
+Palette de commandes floue (**Ctrl+P** : commandes, branches, fichiers, dépôts récents), **terminal intégré**
+(ConPTY sous Windows), thèmes sombre / clair / système, zoom, préférences complètes, raccourcis clavier,
+outils externes (éditeur, diff, merge, terminal), journal d'activité, notifications.
+
+## Raccourcis principaux
+
+| Raccourci | Action |
+|---|---|
+| Ctrl+P | Palette de commandes |
+| Ctrl+T / Ctrl+W / Ctrl+Tab | Nouvel onglet / fermer / onglet suivant |
+| Ctrl+O | Ouvrir un dépôt |
+| Ctrl+F | Rechercher des commits |
+| Ctrl+Shift+F / L / K | Fetch / Pull / Push |
+| Ctrl+B | Nouvelle branche |
+| Ctrl+Shift+S / U | Tout indexer / tout désindexer |
+| Ctrl+Entrée | Commit |
+| Ctrl+Z / Ctrl+Y | Undo / Redo |
+| Ctrl+J / Ctrl+K | Panneau gauche / droit |
+| Ctrl+\` | Terminal intégré |
+| Ctrl+= / Ctrl+- / Ctrl+0 | Zoom |
+| F5 | Rafraîchir |
+
+## Compiler
+
+Prérequis : Rust stable (1.85+), un compilateur C (MSVC sous Windows), `perl` et `make` sous Linux
+(pour OpenSSL statique).
+
+```bash
+cargo build --release
+```
+
+L'exécutable se trouve dans `target/release/` (`falcongit.exe` sous Windows). Le CRT est lié
+statiquement (`.cargo/config.toml`), l'exécutable Windows ne dépend que de DLL système.
+
+Cross-compilation Windows depuis Linux (MinGW) :
+
+```bash
+rustup target add x86_64-pc-windows-gnu
+```
+
+```bash
+cargo build --release --target x86_64-pc-windows-gnu
+```
+
+Le workflow GitHub Actions `.github/workflows/build.yml` exécute les tests puis produit
+`FalconGit-windows-x64.exe`, `FalconGit-linux-x64` et `FalconGit-macos-arm64` ; pousser un tag `v*`
+crée une release GitHub avec ces binaires.
+
+Sous Linux, l'exécution nécessite les bibliothèques X11/Wayland habituelles (`libxkbcommon-x11`, `libGL`).
+
+## Architecture
+
+```
+src/
+├── main.rs              point d'entrée, fenêtre, icône
+├── app.rs               onglets, boucle de messages, raccourcis, prompts d'authentification
+├── tab.rs               état d'un dépôt + toutes les opérations (asynchrones) + undo/redo
+├── jobs.rs              exécution en arrière-plan (threads) → closures appliquées sur le thread UI
+├── settings.rs          préférences persistantes (JSON) · secrets.rs (DPAPI / obfuscation)
+├── theme.rs             palettes sombre / claire, couleurs des lanes
+├── templates.rs         gabarits .gitignore / licences
+├── git/                 couche Git (libgit2)
+│   ├── graph.rs         parcours des commits + layout des lanes O(n)
+│   ├── diff.rs          diffs, patchs partiels (stage/unstage/discard de lignes)
+│   ├── ops.rs           commit, branches, merge, rebase, cherry-pick, tags, stash, git-flow, conflits…
+│   ├── remote.rs        fetch / pull / push / clone, credentials, known_hosts
+│   ├── history.rs       blame, historique de fichier, rebase interactif en mémoire
+│   ├── conflict.rs      parseur de marqueurs de conflit + fusion 3-way
+│   ├── status.rs repo.rs cli.rs model.rs util.rs
+├── integrations/        GitHub, GitLab, Bitbucket (Cloud/Server), Azure DevOps, Jira, Trello
+└── ui/                  vues egui (graphe, panneaux, diff, merge tool, rebase, palette, préférences…)
+```
+
+Toutes les opérations Git et réseau tournent hors du thread d'interface : l'UI reste fluide même sur
+de très gros dépôts. Le graphe est calculé en une passe linéaire et seules les lignes visibles sont dessinées.
+
+## Tests
+
+```bash
+cargo test
+```
+
+## Licence
+
+MIT

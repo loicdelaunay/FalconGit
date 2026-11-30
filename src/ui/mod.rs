@@ -2,6 +2,7 @@ pub mod blame_view;
 pub mod detail;
 pub mod dialogs;
 pub mod diff_view;
+pub mod editor;
 pub mod graph_view;
 pub mod integrations_ui;
 pub mod menus;

@@ -35,6 +35,7 @@ enum Act {
     UnstageFile,
     History,
     Blame,
+    Edit,
 }
 
 pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
@@ -68,6 +69,9 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
                 ui.separator();
                 if ui.button(format!("{} Blame", icon::BLAME)).clicked() {
                     act = Some(Act::Blame);
+                }
+                if wip && ui.button(format!("{} Edit", icon::PENCIL)).on_hover_text("Edit this file").clicked() {
+                    act = Some(Act::Edit);
                 }
                 if ui.button(format!("{} History", icon::HISTORY)).clicked() {
                     act = Some(Act::History);
@@ -159,6 +163,7 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
             Act::StageFile => tab.stage_files(cx.jobs, vec![path]),
             Act::UnstageFile => tab.unstage_files(cx.jobs, vec![path]),
             Act::History => super::blame_view::open_history(tab, cx, path),
+            Act::Edit => super::editor::open(tab, cx, path),
             Act::Blame => {
                 let at = match source {
                     DiffSource::Commit(o) => Some(o),

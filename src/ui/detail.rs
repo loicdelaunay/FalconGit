@@ -142,6 +142,10 @@ fn file_context_menu(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx, f: &FileChang
         super::blame_view::open_blame(tab, cx, f.path.clone(), at);
         ui.close();
     }
+    if staged.is_some() && f.kind != ChangeKind::Deleted && ui.button(format!("{} Edit file", icon::PENCIL)).clicked() {
+        super::editor::open(tab, cx, f.path.clone());
+        ui.close();
+    }
     if ui.button("Open in external editor").clicked() {
         let editor = cx.settings.external_editor.clone();
         let wd = tab.workdir();
