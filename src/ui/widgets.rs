@@ -36,14 +36,12 @@ pub mod icon {
     pub const FILE: &str = "🗋";
     pub const HISTORY: &str = "🕘";
     pub const BLAME: &str = "👤";
-    pub const MERGE: &str = "🔀";
     pub const EYE: &str = "👁";
     pub const LOCK: &str = "🔒";
     pub const PENCIL: &str = "✏";
     pub const COMMAND: &str = "⌘";
     pub const LINK: &str = "🔗";
     pub const TRASH: &str = "🗑";
-    pub const STAR: &str = "★";
     pub const DOT: &str = "•";
 }
 
@@ -145,11 +143,6 @@ pub fn tool_button(ui: &mut Ui, icon: &str, label: &str, enabled: bool, pal: &Pa
     if enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp }
 }
 
-pub fn icon_button(ui: &mut Ui, icon: &str, tooltip: &str) -> Response {
-    ui.add(egui::Button::new(RichText::new(icon).size(14.0)).frame(false).min_size(Vec2::new(22.0, 20.0)))
-        .on_hover_text(tooltip)
-}
-
 pub fn small_icon_button(ui: &mut Ui, icon: &str, tooltip: &str) -> Response {
     ui.add(egui::Button::new(RichText::new(icon).size(12.0)).small().frame(false)).on_hover_text(tooltip)
 }
@@ -204,7 +197,7 @@ pub fn show_toasts(toasts: &mut Toasts, ctx: &egui::Context, pal: &Palette) {
         return;
     }
     let mut remove = None;
-    egui::Area::new(egui::Id::new("toasts"))
+    egui::Area::new(egui::Id::unique("toasts"))
         .anchor(Align2::RIGHT_BOTTOM, Vec2::new(-16.0, -36.0))
         .order(egui::Order::Foreground)
         .interactable(true)
@@ -239,11 +232,6 @@ pub fn show_toasts(toasts: &mut Toasts, ctx: &egui::Context, pal: &Palette) {
     if let Some(i) = remove {
         toasts.items.remove(i);
     }
-}
-
-/// Text with ellipsis if it does not fit into `width`.
-pub fn truncated_label(ui: &mut Ui, text: impl Into<RichText>, width: f32) -> Response {
-    ui.add_sized(Vec2::new(width, 18.0), egui::Label::new(text.into()).truncate())
 }
 
 pub fn copy_to_clipboard(ui: &Ui, text: impl Into<String>) {

@@ -45,25 +45,27 @@ pub fn show(w: &mut WelcomeState, ui: &mut Ui, cx: &mut Ctx, busy: &[Busy]) {
         w.init_readme = true;
         w.clone_recurse = true;
     }
-    ui.horizontal_top(|ui| {
-        // ---------------- navigation
-        egui::Frame::new().fill(pal.panel).inner_margin(egui::Margin::same(14)).corner_radius(CornerRadius::same(8)).show(ui, |ui| {
-            ui.set_width(220.0);
-            ui.set_min_height(ui.available_height() - 30.0);
+    egui::Panel::left("welcome_nav")
+        .exact_size(250.0)
+        .frame(egui::Frame::new().fill(pal.panel).inner_margin(egui::Margin::same(16)))
+        .show(ui, |ui| {
             ui.add_space(6.0);
-            ui.label(RichText::new("🦅 FalconGit").size(22.0).strong().color(pal.accent));
-            ui.label(RichText::new("Fast native Git client").color(pal.text_weak).size(11.0));
-            ui.add_space(18.0);
-            let mut nav = |ui: &mut Ui, page: WelcomePage, label: &str| {
-                if ui.add_sized(Vec2::new(200.0, 30.0), egui::Button::selectable(w.page == page, RichText::new(label).size(14.0))).clicked() {
+            ui.label(RichText::new("🦅 FalconGit").size(24.0).strong().color(pal.accent));
+            ui.label(RichText::new("Fast native Git client").color(pal.text_weak).size(11.5));
+            ui.add_space(22.0);
+            for (page, label) in [
+                (WelcomePage::Home, format!("{}  Open / Recent", icon::FOLDER)),
+                (WelcomePage::Clone, "⬇  Clone".to_string()),
+                (WelcomePage::Init, "✚  Init".to_string()),
+            ] {
+                let b = egui::Button::selectable(w.page == page, RichText::new(label).size(14.5)).min_size(Vec2::new(ui.available_width(), 34.0));
+                if ui.add(b).clicked() {
                     w.page = page;
                 }
-            };
-            nav(ui, WelcomePage::Home, &format!("{}  Open / Recent", icon::FOLDER));
-            nav(ui, WelcomePage::Clone, "⬇  Clone");
-            nav(ui, WelcomePage::Init, "✚  Init");
+                ui.add_space(2.0);
+            }
             ui.add_space(20.0);
-            if ui.add_sized(Vec2::new(200.0, 28.0), egui::Button::new(format!("{} Preferences", icon::SETTINGS))).clicked() {
+            if ui.add(egui::Button::new(format!("{} Preferences", icon::SETTINGS)).min_size(Vec2::new(ui.available_width(), 30.0))).clicked() {
                 cx.actions.push(Action::ShowPrefs);
             }
             if !busy.is_empty() {
@@ -77,16 +79,10 @@ pub fn show(w: &mut WelcomeState, ui: &mut Ui, cx: &mut Ctx, busy: &[Busy]) {
                 }
             }
         });
-        ui.add_space(12.0);
-        egui::Frame::new().fill(pal.panel).inner_margin(egui::Margin::same(20)).corner_radius(CornerRadius::same(8)).show(ui, |ui| {
-            ui.set_width(ui.available_width() - 12.0);
-            ui.set_min_height(ui.available_height() - 30.0);
-            match w.page {
-                WelcomePage::Home => home(w, ui, cx),
-                WelcomePage::Clone => clone_page(w, ui, cx),
-                WelcomePage::Init => init_page(w, ui, cx),
-            }
-        });
+    egui::CentralPanel::default().frame(egui::Frame::new().fill(pal.bg).inner_margin(egui::Margin::same(28))).show(ui, |ui| match w.page {
+        WelcomePage::Home => home(w, ui, cx),
+        WelcomePage::Clone => clone_page(w, ui, cx),
+        WelcomePage::Init => init_page(w, ui, cx),
     });
 }
 

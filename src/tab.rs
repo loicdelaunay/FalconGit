@@ -170,8 +170,6 @@ impl Done {
 pub enum FollowUp {
     /// push was rejected: offer to force push
     OfferForcePush { remote: String, local: String, remote_branch: String },
-    /// branch has no upstream
-    AskUpstream { branch: String },
 }
 
 pub struct SidebarState {
@@ -186,7 +184,6 @@ pub struct GraphUi {
     pub matches: Vec<usize>,
     pub match_idx: usize,
     pub scroll_to_row: Option<usize>,
-    pub hover_row: Option<usize>,
 }
 
 pub struct RepoTab {
@@ -268,7 +265,6 @@ impl RepoTab {
                 matches: Vec::new(),
                 match_idx: 0,
                 scroll_to_row: None,
-                hover_row: None,
             },
             dialog: None,
             last_fetch: Instant::now(),

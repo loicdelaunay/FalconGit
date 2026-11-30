@@ -121,7 +121,7 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
         ui.vertical_centered(|ui| ui.label("Binary file: choose a whole side with the buttons above."));
     } else {
         let before = m.choices.clone();
-        egui::Panel::bottom(egui::Id::new(("merge_out", tab.id)))
+        egui::Panel::bottom(egui::Id::unique(("merge_out", tab.id)))
             .resizable(true)
             .default_size(ui.available_height() * 0.45)
             .frame(egui::Frame::new().fill(pal.panel).inner_margin(egui::Margin::same(6)))

@@ -30,4 +30,6 @@ pub struct Ctx<'a> {
     pub pal: Palette,
     pub git_cli: bool,
     pub integ: &'a mut integrations_ui::GlobalIntegrations,
+    /// a global modal (palette, preferences, auth prompt) is open
+    pub modal_open: bool,
 }

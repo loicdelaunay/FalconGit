@@ -345,9 +345,6 @@ fn compare(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx, a: Oid, b: Oid) {
 
 fn wip(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
     let pal = cx.pal;
-    let total_h = ui.available_height();
-    let commit_h = 230.0;
-    let lists_h = (total_h - commit_h).max(150.0);
     let n_unstaged = tab.status.unstaged.len();
     let n_staged = tab.status.staged.len();
     let n_conf = tab.status.conflicted.len();
@@ -367,8 +364,11 @@ fn wip(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
         });
     });
 
-    ui.allocate_ui(Vec2::new(ui.available_width(), lists_h), |ui| {
-        egui::ScrollArea::vertical().id_salt("wip_lists").auto_shrink([false, false]).max_height(lists_h).show(ui, |ui| {
+    egui::Panel::bottom(egui::Id::unique(("commit_box", tab.id)))
+        .frame(egui::Frame::new().stroke(egui::Stroke::new(1.0, pal.border)))
+        .show(ui, |ui| commit_box(tab, ui, cx));
+    {
+        egui::ScrollArea::vertical().id_salt("wip_lists").auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             if n_conf > 0 {
                 list_header(ui, &format!("{} Conflicted files ({n_conf})", icon::WARN), None, &pal);
@@ -432,10 +432,7 @@ fn wip(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
             let files = tab.status.staged.clone();
             staged_list(tab, ui, cx, &files, true);
         });
-    });
-
-    ui.separator();
-    commit_box(tab, ui, cx);
+    }
 }
 
 fn staged_list(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx, files: &[FileChange], staged: bool) {
@@ -522,7 +519,7 @@ fn commit_box(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
         let len = tab.commit_summary.chars().count();
         let resp = ui.add(
             egui::TextEdit::singleline(&mut tab.commit_summary)
-                .id(egui::Id::new("commit_summary"))
+                .id(egui::Id::unique("commit_summary"))
                 .hint_text("Summary")
                 .desired_width(ui.available_width() - 40.0)
                 .char_limit(1000),

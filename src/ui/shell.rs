@@ -8,14 +8,13 @@ use egui::{Align2, Color32, CornerRadius, FontId, Frame, Margin, RichText, Sense
 
 pub fn show(app: &mut FalconApp, ui: &mut Ui, pal: &Palette) {
     tab_strip(app, ui, pal);
+    let modal_open = app.palette.is_some() || app.prefs.is_some() || !app.auth.is_empty();
     let FalconApp { tabs, settings, jobs, toasts, actions, active, git_cli, integ_cache, global_busy, .. } = app;
-    let mut cx = Ctx { settings, jobs, toasts, actions, pal: *pal, git_cli: *git_cli, integ: integ_cache };
+    let mut cx = Ctx { settings, jobs, toasts, actions, pal: *pal, git_cli: *git_cli, integ: integ_cache, modal_open };
     let Some(tab) = tabs.get_mut(*active) else { return };
     match tab {
         Tab::Welcome(w) => {
-            egui::CentralPanel::default().frame(Frame::new().fill(pal.bg)).show(ui, |ui| {
-                super::welcome::show(w, ui, &mut cx, global_busy);
-            });
+            super::welcome::show(w, ui, &mut cx, global_busy);
         }
         Tab::Repo(r) => repo_view(r, ui, &mut cx, global_busy),
     }
@@ -50,7 +49,7 @@ fn tab_strip(app: &mut FalconApp, ui: &mut Ui, pal: &Palette) {
                     let galley = ui.fonts_mut(|f| f.layout_no_wrap(title.clone(), FontId::proportional(12.5), if active { pal.text } else { pal.text_weak }));
                     ui.painter().with_clip_rect(text_rect).galley(text_rect.left_center() - Vec2::new(0.0, galley.size().y / 2.0), galley, pal.text);
                     let close_rect = egui::Rect::from_center_size(rect.right_center() - Vec2::new(12.0, 0.0), Vec2::splat(16.0));
-                    let close_resp = ui.interact(close_rect, ui.id().with(("tabclose", i)), Sense::click());
+                    let close_resp = ui.interact(close_rect, ui.scope_id().with(("tabclose", i)), Sense::click());
                     if busy {
                         egui::Spinner::new().size(11.0).paint_at(ui, close_rect);
                     } else if resp.hovered() || close_resp.hovered() || active {
@@ -218,7 +217,9 @@ fn status_bar(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx, global_busy: &[crate
             ui.horizontal_centered(|ui| {
                 if let Some(b) = tab.busy.first().or(global_busy.first()) {
                     ui.add(egui::Spinner::new().size(12.0));
-                    let text = if b.progress.is_empty() { format!("{}…", b.label) } else { format!("{}: {}", b.label, b.progress) };
+                    let secs = b.started.elapsed().as_secs();
+                    let elapsed = if secs >= 3 { format!(" ({secs}s)") } else { String::new() };
+                    let text = if b.progress.is_empty() { format!("{}…{elapsed}", b.label) } else { format!("{}: {}{elapsed}", b.label, b.progress) };
                     ui.label(RichText::new(text).size(11.5).color(pal.text_weak));
                     if tab.busy.len() > 1 {
                         ui.label(RichText::new(format!("(+{})", tab.busy.len() - 1)).size(11.0).color(pal.text_weak));

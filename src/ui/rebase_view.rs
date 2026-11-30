@@ -80,7 +80,7 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
     // newest first in the UI; the items vector is oldest-first
     let n = s.items.len();
     let mut swap: Option<(usize, usize)> = None;
-    let drag_id = ui.id().with("rebase_drag");
+    let drag_id = ui.scope_id().with("rebase_drag");
     let mut drop_target: Option<usize> = None;
     let dragging: Option<usize> = ui.data(|d| d.get_temp(drag_id));
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {

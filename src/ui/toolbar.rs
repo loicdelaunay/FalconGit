@@ -52,7 +52,7 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
             });
             ui.menu_button(RichText::new(format!("{head} ⏷")).strong().size(13.5), |ui| {
                 ui.set_min_width(260.0);
-                let id = ui.id().with("branch_filter");
+                let id = ui.scope_id().with("branch_filter");
                 let mut filter: String = ui.data_mut(|d| d.get_temp(id).unwrap_or_default());
                 ui.add(egui::TextEdit::singleline(&mut filter).hint_text("Filter branches").desired_width(240.0)).request_focus();
                 ui.data_mut(|d| d.insert_temp(id, filter.clone()));

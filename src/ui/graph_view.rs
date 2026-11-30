@@ -34,7 +34,7 @@ struct Cols {
 fn columns(cx: &Ctx, left: f32, width: f32) -> Cols {
     let c = &cx.settings.columns;
     let mut x = left;
-    let mut take = |x: &mut f32, w: f32, show: bool| {
+    let take = |x: &mut f32, w: f32, show: bool| {
         let r = (*x, *x + if show { w } else { 0.0 });
         *x = r.1;
         r
@@ -73,7 +73,7 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
     let w = wip as usize;
     let graph = tab.graph.clone();
     let n_rows = graph.rows.len() + w + graph.truncated as usize;
-    let scroll_id = ui.id().with("graph_scroll");
+    let scroll_id = ui.scope_id().with("graph_scroll");
     let mut sa = egui::ScrollArea::vertical().id_salt("graph_scroll").auto_shrink([false, false]);
     if let Some(r) = tab.graph_ui.scroll_to_row.take() {
         let (top, h): (f32, f32) = ui.data(|d| d.get_temp(scroll_id)).unwrap_or((0.0, 600.0));
@@ -84,7 +84,7 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
     }
 
     // keyboard navigation
-    if !ui.ctx().egui_wants_keyboard_input() && tab.dialog.is_none() {
+    if !ui.ctx().egui_wants_keyboard_input() && tab.dialog.is_none() && !cx.modal_open {
         let (up, down) = ui.input(|i| (i.key_pressed(egui::Key::ArrowUp), i.key_pressed(egui::Key::ArrowDown)));
         if up || down {
             let cur: Option<usize> = match &tab.selection {
@@ -119,7 +119,7 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
         let last = ((viewport.max.y / ROW_H).ceil() as usize).min(n_rows);
         let width = ui.max_rect().width();
         let vis = Rect::from_min_size(origin + Vec2::new(0.0, first as f32 * ROW_H), Vec2::new(width, (last - first) as f32 * ROW_H));
-        let resp = ui.interact(vis, ui.id().with("graph_rows"), Sense::click());
+        let resp = ui.interact(vis, ui.scope_id().with("graph_rows"), Sense::click());
         let painter = ui.painter().clone();
         let yc = |view_row: usize| origin.y + view_row as f32 * ROW_H + ROW_H / 2.0;
         let lane_x = |lane: u16| cols.graph.0 + 14.0 + lane as f32 * LANE_W;
@@ -363,7 +363,7 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
             }
         }
     }
-    let ctx_id = ui.id().with("graph_ctx_target");
+    let ctx_id = ui.scope_id().with("graph_ctx_target");
     if resp.secondary_clicked() {
         ui.data_mut(|d| d.insert_temp(ctx_id, hovered));
         if let Some(Hit::Row(r)) | Some(Hit::Ref(r)) = hovered {
@@ -512,7 +512,7 @@ fn draw_refs(ui: &Ui, painter: &egui::Painter, cols: Cols, y: f32, node_x: f32, 
     if let Some(pos) = ui.ctx().pointer_hover_pos() {
         if clip.contains(pos) && (items.len() > 1 || rect.width() >= max_w) {
             let all: Vec<String> = labels.iter().map(|l| format!("{} {}", ref_icon(l.kind), l.name)).collect();
-            egui::Tooltip::always_open(ui.ctx().clone(), ui.layer_id(), ui.id().with(("reftip", y as i64)), egui::PopupAnchor::Pointer)
+            egui::Tooltip::always_open(ui.ctx().clone(), ui.layer_id(), ui.scope_id().with(("reftip", y as i64)), egui::PopupAnchor::Pointer)
                 .show(|ui| {
                     for a in all {
                         ui.label(a);
@@ -537,7 +537,7 @@ fn header(ui: &mut Ui, cx: &mut Ctx, full: Rect, cols: Cols) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(full.width(), HEADER_H), Sense::hover());
     ui.painter().rect_filled(rect, CornerRadius::ZERO, pal.panel_alt);
     let font = FontId::proportional(11.0);
-    let mut title = |range: (f32, f32), t: &str| {
+    let title = |range: (f32, f32), t: &str| {
         if range.1 - range.0 > 10.0 {
             let r = Rect::from_min_max(Pos2::new(range.0 + 6.0, rect.top()), Pos2::new(range.1, rect.bottom()));
             ui.painter().with_clip_rect(r).text(r.left_center(), Align2::LEFT_CENTER, t, font.clone(), pal.text_weak);
@@ -551,9 +551,9 @@ fn header(ui: &mut Ui, cx: &mut Ctx, full: Rect, cols: Cols) {
     title(cols.sha, "SHA");
     // resize handles
     let c = &mut cx.settings.columns;
-    let mut handle = |x: f32, id: &str, w: &mut f32, invert: bool| {
+    let handle = |x: f32, id: &str, w: &mut f32, invert: bool| {
         let hr = Rect::from_center_size(Pos2::new(x, rect.center().y), Vec2::new(8.0, HEADER_H));
-        let resp = ui.interact(hr, ui.id().with(id), Sense::drag()).on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+        let resp = ui.interact(hr, ui.scope_id().with(id), Sense::drag()).on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
         ui.painter().line_segment([Pos2::new(x, rect.top() + 4.0), Pos2::new(x, rect.bottom() - 4.0)], Stroke::new(1.0, pal.border));
         if resp.dragged() {
             let d = resp.drag_delta().x;
@@ -616,7 +616,7 @@ fn search_bar(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
             let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             let n = tab.graph_ui.matches.len();
             ui.label(RichText::new(if n == 0 { "no results".to_string() } else { format!("{} of {}", tab.graph_ui.match_idx + 1, n) }).color(pal.text_weak));
-            let mut go = |tab: &mut RepoTab, delta: isize| {
+            let go = |tab: &mut RepoTab, delta: isize| {
                 if n > 0 {
                     tab.graph_ui.match_idx = ((tab.graph_ui.match_idx as isize + delta).rem_euclid(n as isize)) as usize;
                     let row = tab.graph_ui.matches[tab.graph_ui.match_idx];

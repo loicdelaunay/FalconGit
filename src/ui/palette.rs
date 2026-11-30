@@ -228,9 +228,6 @@ fn run(app: &mut FalconApp, cmd: Cmd) {
                     }
                 }
                 Cmd::Wip => t.selection = crate::tab::Selection::Wip,
-                Cmd::History(f) | Cmd::Blame(f) if false => {
-                    let _ = f;
-                }
                 _ => {}
             }
             app.actions.extend(actions);
@@ -246,7 +243,7 @@ fn run_file(app: &mut FalconApp, cmd: Cmd) {
     };
     let FalconApp { tabs, settings, jobs, toasts, actions, active, git_cli, integ_cache, .. } = app;
     let pal = crate::theme::palette(true);
-    let mut cx = super::Ctx { settings, jobs, toasts, actions, pal, git_cli: *git_cli, integ: integ_cache };
+    let mut cx = super::Ctx { settings, jobs, toasts, actions, pal, git_cli: *git_cli, integ: integ_cache, modal_open: true };
     if let Some(Tab::Repo(t)) = tabs.get_mut(*active) {
         if blame {
             super::blame_view::open_blame(t, &mut cx, path, None);
@@ -283,8 +280,9 @@ pub fn show(app: &mut FalconApp, ctx: &egui::Context, pal: &Palette) {
     if esc {
         close = true;
     }
-    let modal = egui::Modal::new(egui::Id::new("palette")).area(egui::Modal::default_area(egui::Id::new("palette_area")).anchor(egui::Align2::CENTER_TOP, [0.0, 60.0])).show(ctx, |ui| {
+    let modal = egui::Modal::new(egui::Id::unique("palette")).area(egui::Modal::default_area(egui::Id::unique("palette_area")).anchor(egui::Align2::CENTER_TOP, [0.0, 60.0])).show(ctx, |ui| {
         ui.set_width(560.0);
+        ui.set_min_height(440.0);
         let r = ui.add(egui::TextEdit::singleline(&mut st.query).hint_text("Type a command, branch, or file…").desired_width(540.0).font(egui::TextStyle::Heading));
         if st.focus {
             r.request_focus();
@@ -294,7 +292,7 @@ pub fn show(app: &mut FalconApp, ctx: &egui::Context, pal: &Palette) {
             st.selected = 0;
         }
         ui.add_space(4.0);
-        egui::ScrollArea::vertical().max_height(400.0).show(ui, |ui| {
+        egui::ScrollArea::vertical().max_height(400.0).auto_shrink([false, false]).show(ui, |ui| {
             for (row, (_, i)) in scored.iter().enumerate() {
                 let (label, sc, cmd) = &cmds[*i];
                 let sel = row == st.selected;

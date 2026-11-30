@@ -62,10 +62,10 @@ pub fn show(tab: &mut RepoTab, ctx: &egui::Context, cx: &mut Ctx) {
     let Some(mut dialog) = tab.dialog.take() else { return };
     let mut out = Out::Keep;
     let pal = cx.pal;
-    let modal = egui::Modal::new(egui::Id::new(("tab_dialog", tab.id))).show(ctx, |ui| {
+    let modal = egui::Modal::new(egui::Id::unique(("tab_dialog", tab.id))).show(ctx, |ui| {
         ui.set_width(440.0);
         let enter = ui.input(|i| i.key_pressed(Key::Enter) && !i.modifiers.shift);
-        let mut ok_cancel = |ui: &mut egui::Ui, ok: &str, enabled: bool| -> Option<bool> {
+        let ok_cancel = |ui: &mut egui::Ui, ok: &str, enabled: bool| -> Option<bool> {
             ui.add_space(10.0);
             let mut r = None;
             ui.horizontal(|ui| {

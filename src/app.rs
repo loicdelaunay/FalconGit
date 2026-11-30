@@ -60,9 +60,6 @@ impl Toasts {
     pub fn success(&mut self, t: impl Into<String>) {
         self.push(ToastKind::Success, t)
     }
-    pub fn warn(&mut self, t: impl Into<String>) {
-        self.push(ToastKind::Warning, t)
-    }
     pub fn error(&mut self, t: impl Into<String>) {
         self.push(ToastKind::Error, t)
     }
@@ -73,11 +70,9 @@ pub enum Action {
     OpenRepo(String),
     NewTab,
     CloseTab(usize),
-    SelectTab(usize),
     ShowPrefs,
     ShowPalette,
     ShowWelcome(ui::welcome::WelcomePage),
-    RefreshActive,
     InitRepo { path: String, branch: String, gitignore: String, license: String, readme: bool },
     Clone { url: String, path: String, recurse: bool },
     OpenTerminal(String),
@@ -257,11 +252,6 @@ impl FalconApp {
                     Some(FollowUp::OfferForcePush { remote, local, remote_branch }) => {
                         tab.dialog = Some(ui::dialogs::TabDialog::ForcePush { remote, local, remote_branch });
                     }
-                    Some(FollowUp::AskUpstream { branch }) => {
-                        if let Some(info) = &tab.info {
-                            tab.dialog = Some(ui::dialogs::TabDialog::push_upstream(&branch, info));
-                        }
-                    }
                     None => {}
                 }
             }
@@ -400,7 +390,7 @@ impl FalconApp {
         let cmd = Modifiers::COMMAND;
         let cs = Modifiers::COMMAND | Modifiers::SHIFT;
         let sc = |m: Modifiers, k: Key| KeyboardShortcut::new(m, k);
-        let mut pressed = |s: KeyboardShortcut| ctx.input_mut(|i| i.consume_shortcut(&s));
+        let pressed = |s: KeyboardShortcut| ctx.input_mut(|i| i.consume_shortcut(&s));
         if pressed(sc(cmd, Key::P)) || pressed(sc(cs, Key::P)) {
             self.actions.push(Action::ShowPalette);
         }
@@ -439,7 +429,7 @@ impl FalconApp {
         if pressed(sc(cmd, Key::K)) {
             self.settings.detail_open = !self.settings.detail_open;
         }
-        let typing = ctx.egui_wants_keyboard_input();
+        let typing = ctx.egui_wants_keyboard_input() || self.palette.is_some() || self.prefs.is_some() || !self.auth.is_empty();
         let jobs = self.jobs.clone();
         let settings = self.settings.clone();
         let Some(tab) = self.active_repo() else { return };
@@ -477,7 +467,7 @@ impl FalconApp {
         }
         if pressed(sc(cs, Key::M)) {
             tab.selection = Selection::Wip;
-            ctx.memory_mut(|m| m.request_focus(egui::Id::new("commit_summary")));
+            ctx.memory_mut(|m| m.request_focus(egui::Id::unique("commit_summary")));
         }
         if !typing {
             if pressed(sc(cmd, Key::Z)) {
@@ -486,7 +476,7 @@ impl FalconApp {
             if pressed(sc(cmd, Key::Y)) || pressed(sc(cs, Key::Z)) {
                 tab.redo(&jobs);
             }
-            if pressed(sc(Modifiers::NONE, Key::Escape)) && !tab.view.is_graph() && tab.dialog.is_none() {
+            if !tab.view.is_graph() && tab.dialog.is_none() && pressed(sc(Modifiers::NONE, Key::Escape)) {
                 tab.view = crate::tab::CenterView::Graph;
             }
         }
@@ -512,11 +502,6 @@ impl FalconApp {
                         }
                     }
                 }
-                Action::SelectTab(i) => {
-                    if i < self.tabs.len() {
-                        self.active = i;
-                    }
-                }
                 Action::ShowPrefs => self.prefs = Some(ui::prefs::PrefsState::default()),
                 Action::ShowPalette => self.palette = Some(ui::palette::PaletteState::new()),
                 Action::ShowWelcome(page) => {
@@ -524,13 +509,6 @@ impl FalconApp {
                     w.page = page;
                     self.tabs.push(Tab::Welcome(Box::new(w)));
                     self.active = self.tabs.len() - 1;
-                }
-                Action::RefreshActive => {
-                    let jobs = self.jobs.clone();
-                    let settings = self.settings.clone();
-                    if let Some(t) = self.active_repo() {
-                        t.refresh(&jobs, &settings, true);
-                    }
                 }
                 Action::InitRepo { path, branch, gitignore, license, readme } => {
                     let job = self.jobs.spawn(0, move |jc| {
@@ -601,7 +579,7 @@ impl FalconApp {
             AuthRequest::Passphrase { .. } => "SSH key passphrase",
             AuthRequest::HostKey { .. } => "Unknown SSH host",
         };
-        egui::Modal::new(egui::Id::new("auth_modal")).show(ctx, |ui| {
+        egui::Modal::new(egui::Id::unique("auth_modal")).show(ctx, |ui| {
             ui.set_width(420.0);
             ui.heading(title);
             ui.add_space(6.0);

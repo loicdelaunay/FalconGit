@@ -114,7 +114,7 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
                 ui.label(RichText::new(e).color(pal.error));
             } else if let Some(entries) = &h.entries {
                 let style = cx.settings.date_style;
-                egui::Panel::left(egui::Id::new("history_list"))
+                egui::Panel::left(egui::Id::unique("history_list"))
                     .resizable(true)
                     .default_size(380.0)
                     .frame(egui::Frame::new().fill(pal.panel))

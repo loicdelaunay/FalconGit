@@ -84,9 +84,4 @@ impl Jobs {
             .expect("spawn thread");
         job
     }
-
-    pub fn send(&self, msg: Msg) {
-        let _ = self.tx.send(msg);
-        self.ctx.request_repaint();
-    }
 }

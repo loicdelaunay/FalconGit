@@ -2,7 +2,9 @@
 //! FalconGit — a fast, native Git client.
 
 mod app;
+#[allow(dead_code)]
 mod git;
+#[allow(dead_code)]
 mod integrations;
 mod jobs;
 mod secrets;
