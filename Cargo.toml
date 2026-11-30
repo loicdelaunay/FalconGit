@@ -1,0 +1,43 @@
+[package]
+name = "falcongit"
+version = "0.1.0"
+edition = "2021"
+description = "FalconGit - a fast, native Git client written in Rust"
+license = "MIT"
+
+[dependencies]
+eframe = { version = "0.37", default-features = false, features = ["default_fonts", "system_fonts", "glow", "wayland", "x11", "clipboard", "links", "persistence"] }
+egui = "0.37"
+egui_extras = { version = "0.37", default-features = false }
+git2 = { version = "0.21", default-features = false, features = ["https", "ssh", "vendored-libgit2"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "3", features = ["json"] }
+rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
+directories = "6"
+crossbeam-channel = "0.5"
+parking_lot = "0.12"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+fuzzy-matcher = "0.3"
+similar = "2"
+anyhow = "1"
+base64 = "0.22"
+url = "2"
+open = "5"
+notify = "8"
+
+[target.'cfg(unix)'.dependencies]
+git2 = { version = "0.21", default-features = false, features = ["vendored-openssl"] }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 2
