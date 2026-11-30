@@ -138,8 +138,9 @@ cargo build --release --target x86_64-pc-windows-gnu
 ```
 
 Le workflow GitHub Actions `.github/workflows/build.yml` exécute les tests puis produit
-`FalconGit-windows-x64.exe`, `FalconGit-linux-x64` et `FalconGit-macos-arm64` ; pousser un tag `v*`
-crée une release GitHub avec ces binaires.
+`FalconGit-windows-x64.exe`, `FalconGit-linux-x64` et `FalconGit-macos-arm64`. Une release GitHub
+contenant ces binaires est publiée quand on pousse un tag `v*`, ou quand un commit poussé contient
+`[release]` dans son message (tag `v<version de Cargo.toml>`).
 
 Sous Linux, l'exécution nécessite les bibliothèques X11/Wayland habituelles (`libxkbcommon-x11`, `libGL`).
 
