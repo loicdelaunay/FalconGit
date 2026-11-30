@@ -45,7 +45,7 @@ jobs:
             bin: falcongit
             asset: FalconGit-linux-x64
           - name: macOS arm64
-            os: macos-14
+            os: macos-latest
             target: aarch64-apple-darwin
             bin: falcongit
             asset: FalconGit-macos-arm64
