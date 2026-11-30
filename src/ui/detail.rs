@@ -562,12 +562,8 @@ fn commit_box(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
                 tab.commit(cx.jobs, cx.settings);
             }
         }
-        if cx.settings.identity_for(&tab.path).is_none() {
-            if let Ok(r) = git2::Repository::open(&tab.path) {
-                if r.signature().is_err() {
-                    ui.label(RichText::new("⚠ No Git identity: set a name and e-mail in Preferences > Profiles").color(pal.warn).size(11.0));
-                }
-            }
+        if cx.settings.identity_for(&tab.path).is_none() && tab.info.as_ref().map(|i| !i.has_identity).unwrap_or(false) {
+            ui.label(RichText::new("⚠ No Git identity: set a name and e-mail in Preferences > Profiles").color(pal.warn).size(11.0));
         }
         let _ = Some(Selection::Wip);
     });

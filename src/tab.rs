@@ -212,6 +212,8 @@ pub struct RepoTab {
     pub refs_signature: u64,
     pub selection: Selection,
     pub details: HashMap<Oid, CommitDetails>,
+    pub details_pending: HashSet<Oid>,
+    pub autofetch_failed: bool,
     pub compare_files: Option<(Oid, Oid, Vec<FileChange>)>,
     pub view: CenterView,
     pub commit_summary: String,
@@ -260,6 +262,8 @@ impl RepoTab {
             refs_signature: 0,
             selection: Selection::None,
             details: HashMap::new(),
+            details_pending: HashSet::new(),
+            autofetch_failed: false,
             compare_files: None,
             view: CenterView::Graph,
             commit_summary: String::new(),
@@ -472,7 +476,7 @@ impl RepoTab {
     }
 
     pub fn ensure_details(&mut self, oid: Oid, jobs: &Jobs) {
-        if self.details.contains_key(&oid) || self.graph.stash_oids.contains(&oid) && self.details.contains_key(&oid) {
+        if self.details.contains_key(&oid) || !self.details_pending.insert(oid) {
             return;
         }
         let path = self.path.clone();
@@ -481,6 +485,7 @@ impl RepoTab {
             let res = git::repo::open(&path).and_then(|r| git::diff::commit_details(&r, oid));
             Box::new(move |app: &mut FalconApp| {
                 if let Some(t) = app.tab_mut(tab) {
+                    t.details_pending.remove(&oid);
                     match res {
                         Ok(d) => {
                             if t.details.len() > 200 {
@@ -991,7 +996,8 @@ impl RepoTab {
             }
             return;
         }
-        let net = settings.net_config();
+        let mut net = settings.net_config();
+        net.interactive = !silent;
         let prune = settings.prune_on_fetch;
         let label = if silent { "Auto-fetch" } else { "Fetch" };
         self.op(jobs, label, move |r, jc| {

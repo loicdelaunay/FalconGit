@@ -407,6 +407,7 @@ impl Settings {
             use_agent: self.ssh.use_agent,
             use_system_git: self.use_system_git,
             credentials,
+            interactive: true,
         }
     }
 

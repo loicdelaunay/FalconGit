@@ -222,7 +222,9 @@ pub fn load_info(repo: &mut Repository) -> Result<RepoInfo> {
         })
         .unwrap_or(false);
 
+    let has_identity = repo.signature().is_ok();
     Ok(RepoInfo {
+        has_identity,
         workdir: repo.workdir().map(|p| normalize_path(&p.to_string_lossy())),
         git_dir: normalize_path(&repo.path().to_string_lossy()),
         is_bare: repo.is_bare(),

@@ -121,6 +121,8 @@ pub struct RepoInfo {
     pub worktrees: Vec<WorktreeInfo>,
     pub gitflow: Option<GitFlowConfig>,
     pub lfs_enabled: bool,
+    /// git config provides user.name / user.email
+    pub has_identity: bool,
 }
 
 impl RepoInfo {

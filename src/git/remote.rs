@@ -59,6 +59,8 @@ pub struct NetConfig {
     pub use_agent: bool,
     pub use_system_git: bool,
     pub credentials: Vec<HostCredential>,
+    /// false for background operations: never prompt the user
+    pub interactive: bool,
 }
 
 pub fn home_dir() -> PathBuf {
@@ -156,6 +158,9 @@ fn callbacks<'a>(
                 };
                 let mut pass = None;
                 if key_is_encrypted(&k) {
+                    if !cfg.interactive && !passphrase_cache().lock().contains_key(&*k.to_string_lossy()) {
+                        continue;
+                    }
                     let key_s = k.to_string_lossy().to_string();
                     let cached = passphrase_cache().lock().get(&key_s).cloned();
                     pass = match cached {
@@ -196,7 +201,7 @@ fn callbacks<'a>(
                     }
                 }
             }
-            if prompts < 3 {
+            if prompts < 3 && cfg.interactive {
                 prompts += 1;
                 let (tx, rx) = bounded(1);
                 let _ = auth_channel().0.send(AuthRequest::UserPass {
@@ -275,7 +280,7 @@ fn with_hostkey_retry<T>(mut f: impl FnMut(&Mutex<Option<HostKeySeen>>) -> Resul
             let unknown = msg.contains("unknown remote ssh hostkey") || msg.contains("hostkey");
             let info = seen.lock().take();
             if unknown {
-                if let Some(h) = info {
+                if let Some(h) = info.filter(|_| INTERACTIVE.with(|c| c.get())) {
                     let (tx, rx) = bounded(1);
                     let _ = auth_channel().0.send(AuthRequest::HostKey {
                         host: h.host.clone(),
@@ -304,6 +309,10 @@ fn with_hostkey_retry<T>(mut f: impl FnMut(&Mutex<Option<HostKeySeen>>) -> Resul
     }
 }
 
+thread_local! {
+    static INTERACTIVE: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
 fn fetch_opts<'a>(cfg: &'a NetConfig, repo: &Repository, progress: &'a (dyn Fn(String) + Sync), seen: &'a Mutex<Option<HostKeySeen>>, prune: bool) -> FetchOptions<'a> {
     let mut fo = FetchOptions::new();
     fo.remote_callbacks(callbacks(cfg, repo.config().ok(), progress, seen));
@@ -327,6 +336,7 @@ pub fn fetch_remote(repo: &Repository, remote: &str, cfg: &NetConfig, prune: boo
         return Ok(());
     }
     progress(format!("Fetching {remote}..."));
+    INTERACTIVE.with(|c| c.set(cfg.interactive));
     with_hostkey_retry(|seen| {
         let mut r = repo.find_remote(remote)?;
         let mut fo = fetch_opts(cfg, repo, progress, seen, prune);

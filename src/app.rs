@@ -230,6 +230,9 @@ impl FalconApp {
         let Some(tab) = self.tab_mut(tab_id) else { return };
         match res {
             Ok(done) => {
+                if label.starts_with("Fetch") || label == "Pull" {
+                    tab.autofetch_failed = false;
+                }
                 if let Some(m) = &done.message {
                     tab.log(m.clone(), true);
                     toast = Some((if done.conflicts { ToastKind::Warning } else { ToastKind::Success }, m.clone()));
@@ -258,7 +261,12 @@ impl FalconApp {
             Err(e) => {
                 let msg = format!("{label} failed: {e:#}");
                 tab.log(msg.clone(), false);
-                toast = Some((ToastKind::Error, msg));
+                if label == "Auto-fetch" {
+                    // stay quiet; stop auto-fetching this repo until a manual fetch succeeds
+                    tab.autofetch_failed = true;
+                } else {
+                    toast = Some((ToastKind::Error, msg));
+                }
             }
         }
         tab.refresh(&jobs, &settings, false);
@@ -330,7 +338,7 @@ impl FalconApp {
             if t.needs_diff_reload {
                 t.load_diff(&settings, &jobs);
             }
-            if auto > 0 && !t.is_busy() && t.last_fetch.elapsed() >= Duration::from_secs(auto as u64 * 60) {
+            if auto > 0 && !t.is_busy() && !t.autofetch_failed && t.last_fetch.elapsed() >= Duration::from_secs(auto as u64 * 60) {
                 t.fetch_all(&jobs, &settings, true);
             }
         }
