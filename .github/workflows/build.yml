@@ -83,3 +83,4 @@ jobs:
           name: FalconGit ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || steps.version.outputs.tag }}
           files: dist/${{ matrix.asset }}
           fail_on_unmatched_files: true
+          generate_release_notes: true

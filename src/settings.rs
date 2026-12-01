@@ -253,6 +253,10 @@ pub struct Settings {
     pub auto_stash_on_checkout: bool,
     pub watch_filesystem: bool,
     pub terminal_shell: String,
+    pub check_updates: bool,
+    pub skipped_version: String,
+    /// GitHub token used to read releases of a private repository
+    pub update_token: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default, PartialEq)]
@@ -307,6 +311,9 @@ impl Default for Settings {
             auto_stash_on_checkout: false,
             watch_filesystem: true,
             terminal_shell: String::new(),
+            check_updates: true,
+            skipped_version: String::new(),
+            update_token: String::new(),
         }
     }
 }
@@ -411,6 +418,17 @@ impl Settings {
             credentials,
             interactive: true,
         }
+    }
+
+    /// Token used by the updater: dedicated token, else the github.com integration token.
+    pub fn update_token(&self) -> Option<String> {
+        if !self.update_token.trim().is_empty() {
+            return Some(self.update_token.trim().to_string());
+        }
+        self.accounts
+            .iter()
+            .find(|a| a.provider == Provider::GitHub && !a.token.is_empty())
+            .map(|a| a.token.clone())
     }
 
     pub fn sign_config(&self) -> Option<crate::git::ops::SignConfig> {

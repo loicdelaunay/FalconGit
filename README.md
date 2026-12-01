@@ -92,6 +92,18 @@ Génération de clé SSH ed25519 et **ajout de la clé publique à votre compte*
 Les jetons sont stockés localement (chiffrés avec DPAPI sous Windows, fichier `0600` ailleurs) et ne sont
 envoyés qu'au service configuré.
 
+### Mises à jour automatiques
+Au démarrage puis toutes les 6 heures, FalconGit consulte la dernière release GitHub du dépôt
+(`repository` de `Cargo.toml`). Si elle est plus récente, un bouton **Update x.y.z** apparaît en haut à
+droite : notes de version, puis **Install and restart** télécharge l'exécutable de la plateforme,
+vérifie son **SHA-256** (publié par GitHub), remplace l'exécutable en place et relance l'application.
+« Skip this version » ignore une version ; Préférences › About permet de vérifier manuellement ou de
+désactiver la vérification. Le dépôt étant privé, l'updater utilise le jeton du compte GitHub connecté
+dans Intégrations ou un jeton dédié (scope `repo`) saisi dans Préférences › About.
+
+En ligne de commande : `falcongit --update-check` / `falcongit --self-update` (jeton via
+`FALCONGIT_GITHUB_TOKEN`).
+
 ### Divers
 Palette de commandes floue (**Ctrl+P** : commandes, branches, fichiers, dépôts récents), **terminal intégré**
 (ConPTY sous Windows), thèmes sombre / clair / système, zoom, préférences complètes, raccourcis clavier,

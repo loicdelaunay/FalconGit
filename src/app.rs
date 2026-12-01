@@ -104,6 +104,7 @@ pub struct FalconApp {
     pub last_save_check: Instant,
     pub git_cli: bool,
     pub integ_cache: ui::integrations_ui::GlobalIntegrations,
+    pub updater: ui::update_ui::Updater,
 }
 
 impl FalconApp {
@@ -141,6 +142,7 @@ impl FalconApp {
             last_save_check: Instant::now(),
             git_cli: git::cli::git_available(),
             integ_cache: Default::default(),
+            updater: Default::default(),
         };
         // restore tabs; a path given on the command line opens too
         let mut to_open: Vec<String> = app.settings.open_tabs.clone();
@@ -705,6 +707,7 @@ impl eframe::App for FalconApp {
         self.pump_messages();
         self.apply_theme(ctx);
         self.timers(ctx);
+        ui::update_ui::tick(self, ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -717,6 +720,7 @@ impl eframe::App for FalconApp {
         self.auth_dialog(&ctx);
         ui::palette::show(self, &ctx, &pal);
         ui::prefs::show(self, &ctx, &pal);
+        ui::update_ui::dialog(self, &ctx, &pal);
         ui::widgets::show_toasts(&mut self.toasts, &ctx, &pal);
         self.run_actions(&ctx);
     }

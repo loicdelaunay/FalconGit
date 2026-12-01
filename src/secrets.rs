@@ -86,6 +86,7 @@ pub fn encrypt_settings(s: &mut Settings) {
     for c in &mut s.saved_credentials {
         c.password = enc(&c.password);
     }
+    s.update_token = enc(&s.update_token);
 }
 
 pub fn decrypt_settings(s: &mut Settings) {
@@ -95,6 +96,7 @@ pub fn decrypt_settings(s: &mut Settings) {
     for c in &mut s.saved_credentials {
         c.password = dec(&c.password);
     }
+    s.update_token = dec(&s.update_token);
 }
 
 #[cfg(test)]

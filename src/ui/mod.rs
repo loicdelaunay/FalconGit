@@ -14,6 +14,7 @@ pub mod shell;
 pub mod sidebar;
 pub mod terminal;
 pub mod toolbar;
+pub mod update_ui;
 pub mod welcome;
 pub mod widgets;
 

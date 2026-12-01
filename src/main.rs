@@ -10,6 +10,7 @@ mod jobs;
 mod secrets;
 mod settings;
 mod tab;
+mod updater;
 mod templates;
 mod theme;
 mod ui;
@@ -46,11 +47,38 @@ fn bench(path: &str, max: usize) {
 
 fn main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().collect();
+    if matches!(args.get(1).map(|s| s.as_str()), Some("--update-check") | Some("--self-update")) {
+        // headless update: token from FALCONGIT_GITHUB_TOKEN, else the one saved in the settings
+        let token = std::env::var("FALCONGIT_GITHUB_TOKEN").ok().or_else(|| settings::Settings::load().update_token());
+        println!("FalconGit {} — releases of {}", updater::current_version(), updater::repo_slug());
+        match updater::check(token.as_deref()) {
+            Ok(None) => println!("Up to date"),
+            Ok(Some(r)) => {
+                println!("New version {} ({}) asset: {:?}", r.version, r.published, r.asset.as_ref().map(|a| (&a.name, a.size, &a.sha256)));
+                if args[1] == "--self-update" {
+                    let p = updater::Progress::default();
+                    match updater::install(&r, token.as_deref(), &p) {
+                        Ok(exe) => println!("Installed {} into {}", r.version, exe.display()),
+                        Err(e) => {
+                            eprintln!("Update failed: {e:#}");
+                            std::process::exit(1);
+                        }
+                    }
+                }
+            }
+            Err(e) => {
+                eprintln!("Update check failed: {e:#}");
+                std::process::exit(1);
+            }
+        }
+        return Ok(());
+    }
     if args.get(1).map(|s| s == "--bench").unwrap_or(false) {
         let max = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(1_000_000);
         bench(args.get(2).map(|s| s.as_str()).unwrap_or("."), max);
         return Ok(());
     }
+    updater::cleanup_previous();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("FalconGit")

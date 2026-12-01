@@ -81,6 +81,7 @@ fn tab_strip(app: &mut FalconApp, ui: &mut Ui, pal: &Palette) {
                     if ui.add(egui::Button::new(RichText::new(widgets::icon::COMMAND).size(14.0)).frame(false)).on_hover_text("Command palette (Ctrl+P)").clicked() {
                         app.actions.push(Action::ShowPalette);
                     }
+                    super::update_ui::tab_strip_button(app, ui, pal);
                 });
             });
         });

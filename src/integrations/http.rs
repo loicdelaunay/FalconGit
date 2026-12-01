@@ -64,6 +64,8 @@ impl Http {
             .http_status_as_error(false)
             .timeout_global(Some(Duration::from_secs(30)))
             .proxy(ureq::Proxy::try_from_env())
+            // system trust store: works behind TLS-inspecting corporate proxies
+            .tls_config(ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build())
             .user_agent("FalconGit")
             .build();
         Self {

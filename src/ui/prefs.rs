@@ -67,7 +67,10 @@ pub fn show(app: &mut FalconApp, ctx: &egui::Context, pal: &Palette) {
                         Page::Ui => ui_page(app, ui),
                         Page::Editor => editor(app, ui, pal),
                         Page::Shortcuts => shortcuts(ui, pal),
-                        Page::About => about(ui, pal, app.git_cli),
+                        Page::About => {
+                            about(ui, pal, app.git_cli);
+                            super::update_ui::prefs_section(app, ui, pal);
+                        }
                     });
                 });
             });
