@@ -9,7 +9,7 @@ use crate::tab::RepoTab;
 use crate::theme::Palette;
 use egui::{Align2, CornerRadius, FontId, RichText, Sense, Ui, Vec2};
 
-const ROW_H: f32 = 22.0;
+use super::widgets::{SIDEBAR_ROW_H as ROW_H};
 
 pub fn flow_kind_of(tab: &RepoTab, branch: &str) -> Option<FlowKind> {
     let f = tab.info.as_ref()?.gitflow.as_ref()?;
@@ -30,34 +30,50 @@ struct RowOut {
     resp: egui::Response,
 }
 
+/// A left-panel row. Columns are fixed so that every row lines up:
+/// [indent][chevron (folders)][icon][text .......... badges]
 #[allow(clippy::too_many_arguments)]
-fn row(ui: &mut Ui, depth: usize, icon_s: &str, text: &str, right: &str, selected: bool, bold: bool, pal: &Palette, weak: bool) -> RowOut {
+fn row_ex(ui: &mut Ui, depth: usize, chevron: Option<bool>, icon_s: &str, icon_color: Option<egui::Color32>, text: &str, badges: &[String], selected: bool, bold: bool, pal: &Palette, weak: bool) -> RowOut {
     let w = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, ROW_H), Sense::click());
+    let bg = rect.shrink2(Vec2::new(4.0, 1.0));
     if selected {
-        ui.painter().rect_filled(rect, CornerRadius::ZERO, pal.selection);
+        ui.painter().rect_filled(bg, CornerRadius::same(5), pal.selection);
     } else if resp.hovered() {
-        ui.painter().rect_filled(rect, CornerRadius::ZERO, pal.hover);
+        ui.painter().rect_filled(bg, CornerRadius::same(5), pal.hover);
     }
-    let x = rect.left() + 14.0 + depth as f32 * 14.0;
+    let cy = rect.center().y;
+    let x0 = rect.left() + 26.0 + depth as f32 * 16.0;
+    if let Some(collapsed) = chevron {
+        let c = if collapsed { icon::CHEVRON } else { icon::EXPAND };
+        ui.painter().text(egui::pos2(x0, cy), Align2::CENTER_CENTER, c, FontId::proportional(14.0), pal.text_weak);
+    }
+    let ic_x = x0 + 18.0;
+    ui.painter().text(egui::pos2(ic_x, cy), Align2::CENTER_CENTER, icon_s, FontId::proportional(15.0), icon_color.unwrap_or(pal.text_weak));
+    // badges on the right
+    let mut right = rect.right() - 10.0;
+    for b in badges.iter().rev() {
+        let g = ui.fonts_mut(|f| f.layout_no_wrap(b.clone(), FontId::proportional(11.0), pal.text));
+        let br = egui::Rect::from_min_max(egui::pos2(right - g.size().x - 10.0, cy - 8.0), egui::pos2(right, cy + 8.0));
+        ui.painter().rect_filled(br, CornerRadius::same(8), pal.panel_alt);
+        ui.painter().galley(egui::pos2(br.left() + 5.0, cy - g.size().y / 2.0), g, pal.text);
+        right = br.left() - 4.0;
+    }
+    let text_rect = egui::Rect::from_min_max(egui::pos2(ic_x + 14.0, rect.top()), egui::pos2(right - 4.0, rect.bottom()));
     let color = if weak { pal.text_weak } else { pal.text };
-    ui.painter().text(egui::pos2(x, rect.center().y), Align2::LEFT_CENTER, icon_s, FontId::proportional(12.0), pal.text_weak);
-    let right_w = if right.is_empty() { 0.0 } else { 8.0 + right.len() as f32 * 6.5 };
-    let text_rect = egui::Rect::from_min_max(egui::pos2(x + 20.0, rect.top()), egui::pos2(rect.right() - 6.0 - right_w, rect.bottom()));
-    let font = FontId::proportional(13.0);
+    let font = if bold { crate::theme::medium(13.5) } else { FontId::proportional(13.5) };
     let galley = ui.fonts_mut(|f| f.layout_no_wrap(text.to_string(), font, color));
-    let gy = rect.center().y - galley.size().y / 2.0;
     let over = galley.size().x > text_rect.width();
-    ui.painter().with_clip_rect(text_rect).galley(egui::pos2(text_rect.left(), gy), galley, color);
-    if bold {
-        // underline-ish marker for HEAD
-        ui.painter().circle_filled(egui::pos2(rect.left() + 6.0, rect.center().y), 2.5, pal.accent);
-    }
-    if !right.is_empty() {
-        ui.painter().text(rect.right_center() - Vec2::new(8.0, 0.0), Align2::RIGHT_CENTER, right, FontId::proportional(11.0), pal.text_weak);
-    }
+    ui.painter().with_clip_rect(text_rect).galley(egui::pos2(text_rect.left(), cy - galley.size().y / 2.0), galley, color);
     let resp = if over { resp.on_hover_text(text) } else { resp };
     RowOut { clicked: resp.clicked(), double: resp.double_clicked(), resp }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn row(ui: &mut Ui, depth: usize, icon_s: &str, text: &str, right: &str, selected: bool, bold: bool, pal: &Palette, weak: bool) -> RowOut {
+    let badges: Vec<String> = if right.is_empty() { vec![] } else { vec![right.to_string()] };
+    let color = if bold { Some(pal.accent) } else { None };
+    row_ex(ui, depth, None, icon_s, color, text, &badges, selected, bold, pal, weak)
 }
 
 fn section(tab: &mut RepoTab, ui: &mut Ui, key: &str, title: &str, count: usize, pal: &Palette, add: Option<&str>) -> (bool, bool) {
@@ -65,11 +81,12 @@ fn section(tab: &mut RepoTab, ui: &mut Ui, key: &str, title: &str, count: usize,
     let r = section_header(ui, title, count, collapsed, pal);
     let mut add_clicked = false;
     if let Some(tip) = add {
-        let br = egui::Rect::from_center_size(r.rect.right_center() - Vec2::new(52.0, 0.0), Vec2::new(18.0, 18.0));
-        let b = ui.interact(br, ui.scope_id().with(("sec_add", key)), Sense::click()).on_hover_text(tip);
-        let c = if b.hovered() { pal.accent } else { pal.text_weak };
-        ui.painter().text(br.center(), Align2::CENTER_CENTER, "\u{e145}", FontId::proportional(14.0), c);
-        add_clicked = b.clicked();
+        // shown while the header is hovered, left of the count
+        let center = r.rect.right_center() - Vec2::new(46.0, 0.0);
+        let near = ui.ctx().pointer_hover_pos().map(|p| r.rect.contains(p)).unwrap_or(false);
+        if near {
+            add_clicked = super::widgets::hover_icon_button(ui, center, ui.scope_id().with(("sec_add", key)), icon::PLUS, tip, pal).clicked();
+        }
     }
     if r.clicked() && !add_clicked {
         if collapsed {
@@ -78,6 +95,7 @@ fn section(tab: &mut RepoTab, ui: &mut Ui, key: &str, title: &str, count: usize,
             tab.sidebar.collapsed.insert(key.to_string());
         }
     }
+    ui.add_space(1.0);
     (!collapsed, add_clicked)
 }
 
@@ -126,13 +144,14 @@ pub fn show_collapsed(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
 
 pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
     let pal = cx.pal;
-    ui.add_space(6.0);
+    ui.add_space(8.0);
     ui.horizontal(|ui| {
-        ui.add_space(6.0);
+        ui.add_space(8.0);
         ui.add(
             egui::TextEdit::singleline(&mut tab.sidebar.filter)
-                .hint_text(format!("{} Filter", icon::SEARCH))
-                .desired_width(ui.available_width() - 36.0),
+                .hint_text(format!("{}  Filter branches, tags, stashes…", icon::SEARCH))
+                .margin(egui::Margin::symmetric(8, 5))
+                .desired_width(ui.available_width() - 38.0),
         );
         if ui
             .add(egui::Button::new(RichText::new(icon::DOCK_LEFT).size(16.0).color(pal.text_weak)).frame(false))
@@ -142,7 +161,7 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
             cx.settings.sidebar_collapsed = true;
         }
     });
-    ui.add_space(4.0);
+    ui.add_space(6.0);
     let Some(info) = tab.info.clone() else {
         ui.add_space(20.0);
         ui.vertical_centered(|ui| ui.spinner());
@@ -183,8 +202,7 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
                     .filter(|b| b.remote.as_deref() == Some(r.name.as_str()) && matches(&b.name))
                     .cloned()
                     .collect();
-                let arrow = if collapsed { "\u{e5cc}" } else { "\u{e5cf}" };
-                let out = row(ui, 0, arrow, &r.name, &branches.len().to_string(), false, false, &pal, false);
+                let out = row_ex(ui, 0, Some(collapsed), icon::CLOUD, None, &r.name, &[branches.len().to_string()], false, false, &pal, false);
                 if out.clicked {
                     if collapsed {
                         tab.sidebar.collapsed.remove(&key);
@@ -320,7 +338,7 @@ fn branch_tree(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx, branches: &[BranchI
         if !leaf {
             let key = format!("{prefix}{}{full}", if local { "" } else { branches.first().and_then(|b| b.remote.as_deref()).unwrap_or("") });
             let collapsed = tab.sidebar.collapsed.contains(&key);
-            let out = row(ui, depth + base_depth, if collapsed { "\u{e2c7}" } else { "\u{e2c8}" }, &name, "", false, false, &pal, false);
+            let out = row_ex(ui, depth + base_depth, Some(collapsed), if collapsed { icon::FOLDER } else { icon::FOLDER_OPEN }, None, &name, &[], false, false, &pal, false);
             if out.clicked {
                 if collapsed {
                     tab.sidebar.collapsed.remove(&key);
@@ -334,20 +352,21 @@ fn branch_tree(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx, branches: &[BranchI
             continue;
         }
         let b = &branches[idx];
-        let mut right = String::new();
+        let mut badges = Vec::new();
         if b.ahead > 0 {
-            right.push_str(&format!("↑{} ", b.ahead));
+            badges.push(format!("↑ {}", b.ahead));
         }
         if b.behind > 0 {
-            right.push_str(&format!("↓{}", b.behind));
+            badges.push(format!("↓ {}", b.behind));
         }
         if b.upstream_gone {
-            right.push_str("gone");
+            badges.push("gone".to_string());
         }
         let hidden = rs.hidden_refs.contains(&b.full_name);
-        let ic = if b.is_head { icon::CHECK } else if local { "\u{ebac}" } else { icon::CLOUD };
+        let ic = if b.is_head { icon::CHECK } else if local { icon::BRANCH } else { icon::CLOUD };
         let sel = selected_oid.is_some() && b.oid == selected_oid;
-        let out = row(ui, depth + base_depth, ic, &name, right.trim(), sel, b.is_head, &pal, hidden);
+        let ic_color = if b.is_head { Some(pal.accent) } else { None };
+        let out = row_ex(ui, depth + base_depth, None, ic, ic_color, &name, &badges, sel, b.is_head, &pal, hidden);
         if out.clicked {
             if let Some(oid) = b.oid {
                 tab.select_commit(oid, cx.jobs);

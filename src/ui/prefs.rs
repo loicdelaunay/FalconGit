@@ -16,6 +16,7 @@ pub enum Page {
     Ui,
     Editor,
     Shortcuts,
+    Mcp,
     About,
 }
 
@@ -49,6 +50,7 @@ pub fn show(app: &mut FalconApp, ctx: &egui::Context, pal: &Palette) {
                         (Page::Ui, "UI Customization"),
                         (Page::Editor, "Editor & Tools"),
                         (Page::Shortcuts, "Keyboard shortcuts"),
+                        (Page::Mcp, "MCP server"),
                         (Page::About, "About"),
                     ] {
                         if ui.add_sized([150.0, 26.0], egui::Button::selectable(st.page == p, label)).clicked() {
@@ -67,6 +69,7 @@ pub fn show(app: &mut FalconApp, ctx: &egui::Context, pal: &Palette) {
                         Page::Ui => ui_page(app, ui),
                         Page::Editor => editor(app, ui, pal),
                         Page::Shortcuts => shortcuts(ui, pal),
+                        Page::Mcp => mcp_page(app, ui, pal),
                         Page::About => {
                             about(ui, pal, app.git_cli);
                             super::update_ui::prefs_section(app, ui, pal);
@@ -78,6 +81,63 @@ pub fn show(app: &mut FalconApp, ctx: &egui::Context, pal: &Palette) {
     if open {
         app.prefs = Some(st);
     }
+}
+
+fn mcp_page(app: &mut FalconApp, ui: &mut Ui, pal: &Palette) {
+    let s = &mut app.settings;
+    ui.heading("MCP server");
+    ui.label(
+        RichText::new(
+            "FalconGit can be connected to any MCP client (Claude Desktop, Claude Code, Cursor, VS Code…). \
+             The client can then read your repositories (status, history, diffs, blame, conflicts), diagnose problems \
+             and run git actions with FalconGit's engine and credentials — including resolving merge / rebase conflicts.",
+        )
+        .color(pal.text_weak),
+    );
+    ui.add_space(8.0);
+    ui.label(RichText::new("Permissions").strong());
+    ui.checkbox(&mut s.mcp_allow_write, "Allow write actions (stage, commit, branches, merge, rebase, stash, resolve conflicts…)");
+    ui.add_enabled_ui(s.mcp_allow_write, |ui| {
+        ui.checkbox(&mut s.mcp_allow_network, "Allow fetch / pull / push");
+        ui.checkbox(&mut s.mcp_allow_destructive, "Allow destructive actions (discard changes, hard reset, force push, delete branches / tags / stashes)");
+    });
+    ui.label(RichText::new("Read-only tools are always available. Changes apply immediately to running MCP sessions.").small().color(pal.text_weak));
+    ui.add_space(12.0);
+
+    let snippet = |ui: &mut Ui, title: &str, hint: &str, text: String| {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(title).strong());
+            if ui.small_button("\u{e14d} Copy").clicked() {
+                ui.ctx().copy_text(text.clone());
+            }
+        });
+        if !hint.is_empty() {
+            ui.label(RichText::new(hint).small().color(pal.text_weak));
+        }
+        let mut t = text;
+        ui.add(egui::TextEdit::multiline(&mut t).code_editor().desired_rows(1).desired_width(f32::INFINITY).interactive(true));
+        ui.add_space(8.0);
+    };
+    snippet(ui, "Claude Code", "Run in a terminal (the repository is taken from the current directory):", crate::mcp::claude_code_command());
+    snippet(
+        ui,
+        "Claude Desktop",
+        "Add to claude_desktop_config.json (Windows: %APPDATA%\\Claude, macOS: ~/Library/Application Support/Claude) and restart Claude:",
+        crate::mcp::claude_desktop_config(),
+    );
+    snippet(
+        ui,
+        "Other clients (stdio)",
+        "Optional flags: --repo <path> (default repository), --read-only, --allow-destructive",
+        format!("\"{}\" --mcp", crate::mcp::exe_path()),
+    );
+    ui.label(RichText::new("Without --repo, tools use the `repo` argument, the client's working directory, or the repository active in FalconGit.").small().color(pal.text_weak));
+    ui.add_space(6.0);
+    egui::CollapsingHeader::new("Available tools").show(ui, |ui| {
+        for line in crate::mcp::tool_summary() {
+            ui.label(RichText::new(line).small());
+        }
+    });
 }
 
 fn general(app: &mut FalconApp, ui: &mut Ui) {
@@ -323,6 +383,9 @@ fn ui_page(app: &mut FalconApp, ui: &mut Ui) {
         ui.end_row();
         ui.label("Avatars in graph");
         ui.checkbox(&mut s.show_avatars, "");
+        ui.end_row();
+        ui.label("Author pictures");
+        ui.checkbox(&mut s.gravatar, "Download from Gravatar / GitHub (sends an e-mail hash, cached 7 days)");
         ui.end_row();
         ui.label("Default diff view");
         ui.horizontal(|ui| {

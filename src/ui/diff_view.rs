@@ -46,27 +46,28 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
 
     // ------------------------------------------------------------ header
     egui::Frame::new().fill(pal.panel).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(icon::FILE).color(pal.text_weak));
-            if let Some(o) = &d.old_path {
-                ui.label(RichText::new(format!("{o} →")).color(pal.text_weak));
-            }
-            ui.label(RichText::new(&d.path).strong());
-            if let Some(f) = &d.file {
-                ui.label(RichText::new(format!("+{}", f.additions)).color(pal.success).size(11.5));
-                ui.label(RichText::new(format!("-{}", f.deletions)).color(pal.error).size(11.5));
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("\u{e5cd}").on_hover_text("Close (Esc)").clicked() {
+        egui::Sides::new().shrink_left().truncate().show(
+            ui,
+            |ui| {
+                ui.label(RichText::new(icon::FILE).color(pal.text_weak));
+                let mut path = d.path.clone();
+                if let Some(o) = &d.old_path {
+                    path = format!("{o} → {path}");
+                }
+                ui.add(egui::Label::new(RichText::new(path).strong()).truncate()).on_hover_text(&d.path);
+                if let Some(f) = &d.file {
+                    ui.label(RichText::new(format!("+{}", f.additions)).color(pal.success).size(11.5));
+                    ui.label(RichText::new(format!("-{}", f.deletions)).color(pal.error).size(11.5));
+                }
+            },
+            |ui| {
+                if ui.button(icon::CROSS).on_hover_text("Close (Esc)").clicked() {
                     act = Some(Act::Close);
                 }
-                ui.separator();
-                for (m, label) in [(DiffMode::Split, "Split"), (DiffMode::Inline, "Inline"), (DiffMode::Hunk, "Hunk")] {
-                    if ui.selectable_label(d.mode == m, label).clicked() {
-                        act = Some(Act::Mode(m));
-                    }
+                let mut mode = d.mode;
+                if widgets::segmented(ui, &mut mode, &[(DiffMode::Hunk, icon::LOG, "Hunk"), (DiffMode::Inline, icon::FILE, "Inline"), (DiffMode::Split, icon::TUNE, "Split")], &pal) {
+                    act = Some(Act::Mode(mode));
                 }
-                ui.separator();
                 if ui.button(format!("{} Blame", icon::BLAME)).clicked() {
                     act = Some(Act::Blame);
                 }
@@ -77,12 +78,11 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
                     act = Some(Act::History);
                 }
                 if wip {
-                    ui.separator();
                     if d.staged {
                         if ui.button("Unstage File").clicked() {
                             act = Some(Act::UnstageFile);
                         }
-                    } else if ui.button("Stage File").clicked() {
+                    } else if ui.add(egui::Button::new(RichText::new("Stage File").color(Color32::WHITE)).fill(pal.accent)).clicked() {
                         act = Some(Act::StageFile);
                     }
                     if !d.selected.is_empty() {
@@ -101,8 +101,8 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
                         }
                     }
                 }
-            });
-        });
+            },
+        );
     });
     ui.separator();
 
@@ -274,32 +274,44 @@ fn word_diff(a: &str, b: &str) -> (Vec<(usize, usize)>, Vec<(usize, usize)>) {
     (ra, rb)
 }
 
-fn line_job(text: &str, color: Color32, ranges: &[(usize, usize)], strong: Color32, tab_size: usize) -> LayoutJob {
+/// Builds a line with syntax colours and word-diff backgrounds. `text` has tabs expanded.
+fn line_job(text: &str, lang: crate::syntax::Lang, dark: bool, ranges: &[(usize, usize)], strong: Color32) -> LayoutJob {
     let font = FontId::monospace(12.5);
     let mut job = LayoutJob::default();
-    if ranges.is_empty() {
-        job.append(&expand_tabs(text, tab_size), 0.0, TextFormat::simple(font, color));
-        return job;
+    let spans = crate::syntax::highlight(text, lang, dark);
+    // split spans at word-diff range boundaries
+    let mut cuts: Vec<usize> = ranges.iter().flat_map(|(a, b)| [*a, *b]).filter(|x| *x <= text.len()).collect();
+    for (s, e, _) in &spans {
+        cuts.push(*s);
+        cuts.push(*e);
     }
-    let mut pos = 0;
-    for &(s, e) in ranges {
-        let s = s.min(text.len());
-        let e = e.min(text.len());
-        if !text.is_char_boundary(s) || !text.is_char_boundary(e) {
+    cuts.push(0);
+    cuts.push(text.len());
+    cuts.sort_unstable();
+    cuts.dedup();
+    for w in cuts.windows(2) {
+        let (s, e) = (w[0], w[1]);
+        if s >= e || !text.is_char_boundary(s) || !text.is_char_boundary(e) {
             continue;
         }
-        if s > pos {
-            job.append(&expand_tabs(&text[pos..s], tab_size), 0.0, TextFormat::simple(font.clone(), color));
-        }
+        let color = spans.iter().find(|(a, b, _)| *a <= s && e <= *b).map(|x| x.2).unwrap_or(Color32::GRAY);
         let mut f = TextFormat::simple(font.clone(), color);
-        f.background = strong;
-        job.append(&expand_tabs(&text[s..e], tab_size), 0.0, f);
-        pos = e;
-    }
-    if pos < text.len() {
-        job.append(&expand_tabs(&text[pos..], tab_size), 0.0, TextFormat::simple(font, color));
+        if ranges.iter().any(|(a, b)| *a <= s && e <= *b) {
+            f.background = strong;
+        }
+        job.append(&text[s..e], 0.0, f);
     }
     job
+}
+
+/// Widest line (in characters, tabs expanded) of a diff.
+fn max_columns(f: &FileDiff, tab: usize) -> usize {
+    f.hunks
+        .iter()
+        .flat_map(|h| h.lines.iter())
+        .map(|l| l.content.chars().count() + l.content.matches('\t').count() * tab.saturating_sub(1))
+        .max()
+        .unwrap_or(0)
 }
 
 /// For each line index of a hunk, the index of its paired line (del <-> add) when runs are adjacent.
@@ -391,11 +403,14 @@ fn unified_view(ui: &mut Ui, d: &mut DiffState, pal: &Palette, tab_size: usize, 
     let shift = ui.input(|i| i.modifiers.shift);
     let mut click: Option<(usize, usize)> = None;
     let pairs_cache: Vec<Vec<Option<usize>>> = f.hunks.iter().map(pairs).collect();
+    let lang = crate::syntax::lang_for(&d.path);
+    let cw = ui.fonts_mut(|fo| fo.glyph_width(&FontId::monospace(12.5), 'M'));
+    let content_w = 104.0 + max_columns(f, tab_size) as f32 * cw + 40.0;
     ui.spacing_mut().item_spacing.y = 0.0;
     egui::ScrollArea::both().id_salt("diff_scroll").auto_shrink([false, false]).show_rows(ui, LINE_H, rows.len(), |ui, range| {
         ui.spacing_mut().item_spacing.y = 0.0;
         for i in range {
-            let w = ui.available_width().max(800.0);
+            let w = ui.available_width().max(content_w);
             let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, LINE_H), Sense::click());
             match rows[i] {
                 URow::Header(h) => hunk_header(ui, rect, d, h, pal, can_lines, act),
@@ -419,13 +434,14 @@ fn unified_view(ui: &mut Ui, d: &mut DiffState, pal: &Palette, tab_size: usize, 
                     gp.text(Pos2::new(rect.left() + 36.0, rect.center().y), egui::Align2::RIGHT_CENTER, num(line.old_no), FontId::monospace(11.0), pal.text_weak);
                     gp.text(Pos2::new(rect.left() + 76.0, rect.center().y), egui::Align2::RIGHT_CENTER, num(line.new_no), FontId::monospace(11.0), pal.text_weak);
                     gp.text(Pos2::new(rect.left() + 90.0, rect.center().y), egui::Align2::LEFT_CENTER, sign, FontId::monospace(12.5), fg);
+                    let text = expand_tabs(&line.content, tab_size);
                     let ranges = match (line.kind, pairs_cache[h][l]) {
-                        (LineKind::Del, Some(p)) => word_diff(&line.content, &f.hunks[h].lines[p].content).0,
-                        (LineKind::Add, Some(p)) => word_diff(&f.hunks[h].lines[p].content, &line.content).1,
+                        (LineKind::Del, Some(p)) => word_diff(&text, &expand_tabs(&f.hunks[h].lines[p].content, tab_size)).0,
+                        (LineKind::Add, Some(p)) => word_diff(&expand_tabs(&f.hunks[h].lines[p].content, tab_size), &text).1,
                         _ => vec![],
                     };
                     let strong = if line.kind == LineKind::Add { pal.add_strong } else { pal.del_strong };
-                    let job = line_job(&line.content, fg, &ranges, strong, tab_size);
+                    let job = if line.kind == LineKind::NoNewline { line_job(&text, crate::syntax::Lang::Plain, pal.dark, &[], strong) } else { line_job(&text, lang, pal.dark, &ranges, strong) };
                     let galley = ui.fonts_mut(|fo| fo.layout_job(job));
                     ui.painter().galley(Pos2::new(rect.left() + 104.0, rect.center().y - galley.size().y / 2.0), galley, fg);
                     if can_lines && resp.clicked() {
@@ -490,11 +506,14 @@ fn split_view(ui: &mut Ui, d: &mut DiffState, pal: &Palette, tab_size: usize, ca
     }
     let shift = ui.input(|i| i.modifiers.shift);
     let mut click: Option<(usize, usize)> = None;
+    let lang = crate::syntax::lang_for(&d.path);
+    let cw = ui.fonts_mut(|fo| fo.glyph_width(&FontId::monospace(12.5), 'M'));
+    let side_w = 48.0 + max_columns(f, tab_size) as f32 * cw + 24.0;
     ui.spacing_mut().item_spacing.y = 0.0;
-    egui::ScrollArea::vertical().id_salt("diff_split").auto_shrink([false, false]).show_rows(ui, LINE_H, rows.len(), |ui, range| {
+    egui::ScrollArea::both().id_salt("diff_split").auto_shrink([false, false]).show_rows(ui, LINE_H, rows.len(), |ui, range| {
         ui.spacing_mut().item_spacing.y = 0.0;
-        let w = ui.available_width();
-        let half = w / 2.0;
+        let half = (ui.available_width() / 2.0).max(side_w);
+        let w = half * 2.0;
         for i in range {
             let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, LINE_H), Sense::click());
             match rows[i] {
@@ -502,7 +521,7 @@ fn split_view(ui: &mut Ui, d: &mut DiffState, pal: &Palette, tab_size: usize, ca
                 SRow::Pair(a, b) => {
                     let ranges = match (a, b) {
                         (Some((h1, l1)), Some((h2, l2))) if f.hunks[h1].lines[l1].kind == LineKind::Del => {
-                            word_diff(&f.hunks[h1].lines[l1].content, &f.hunks[h2].lines[l2].content)
+                            word_diff(&expand_tabs(&f.hunks[h1].lines[l1].content, tab_size), &expand_tabs(&f.hunks[h2].lines[l2].content, tab_size))
                         }
                         _ => (vec![], vec![]),
                     };
@@ -527,7 +546,8 @@ fn split_view(ui: &mut Ui, d: &mut DiffState, pal: &Palette, tab_size: usize, ca
                         p.text(Pos2::new(r.left() + 38.0, r.center().y), egui::Align2::RIGHT_CENTER, no.map(|x| x.to_string()).unwrap_or_default(), FontId::monospace(11.0), pal.text_weak);
                         let rg = if side == 0 { &ranges.0 } else { &ranges.1 };
                         let strong = if side == 0 { pal.del_strong } else { pal.add_strong };
-                        let job = line_job(&line.content, fg, rg, strong, tab_size);
+                        let _ = fg;
+                        let job = line_job(&expand_tabs(&line.content, tab_size), lang, pal.dark, rg, strong);
                         let galley = ui.fonts_mut(|fo| fo.layout_job(job));
                         p.galley(Pos2::new(r.left() + 48.0, r.center().y - galley.size().y / 2.0), galley, fg);
                         if can_lines && resp.clicked() {

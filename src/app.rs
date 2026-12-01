@@ -121,7 +121,8 @@ impl FalconApp {
         ctx.set_visuals_of(egui::Theme::Light, theme::visuals(&theme::palette(false)));
         ctx.all_styles_mut(|s| {
             s.spacing.item_spacing = egui::vec2(6.0, 4.0);
-            s.spacing.button_padding = egui::vec2(8.0, 3.0);
+            s.spacing.button_padding = egui::vec2(10.0, 4.0);
+            s.spacing.interact_size.y = 24.0;
             s.interaction.selectable_labels = false;
         });
 
@@ -712,6 +713,8 @@ impl eframe::App for FalconApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        ui::shell::edge_resize(&ctx);
+        crate::avatars::set_enabled(self.settings.gravatar);
         self.shortcuts(&ctx);
         let title = self.window_title();
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));

@@ -2,13 +2,16 @@
 //! FalconGit — a fast, native Git client.
 
 mod app;
+mod avatars;
 #[allow(dead_code)]
 mod git;
 #[allow(dead_code)]
 mod integrations;
 mod jobs;
+mod mcp;
 mod secrets;
 mod settings;
+mod syntax;
 mod tab;
 mod updater;
 mod templates;
@@ -73,6 +76,11 @@ fn main() -> eframe::Result<()> {
         }
         return Ok(());
     }
+    if args.iter().any(|a| a == "--mcp") {
+        // Model Context Protocol server over stdio (Claude Desktop / Claude Code / Cursor / VS Code)
+        mcp::run(&args[1..]);
+        return Ok(());
+    }
     if args.get(1).map(|s| s == "--bench").unwrap_or(false) {
         let max = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(1_000_000);
         bench(args.get(2).map(|s| s.as_str()).unwrap_or("."), max);
@@ -84,7 +92,8 @@ fn main() -> eframe::Result<()> {
             .with_title("FalconGit")
             .with_inner_size([1440.0, 900.0])
             .with_min_inner_size([900.0, 560.0])
-            .with_icon(app_icon()),
+            .with_icon(app_icon())
+            .with_decorations(!ui::shell::CUSTOM_TITLEBAR),
         persist_window: true,
         ..Default::default()
     };

@@ -10,7 +10,9 @@ use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, S
 use git2::Oid;
 
 pub const ROW_H: f32 = 30.0;
-const LANE_W: f32 = 22.0;
+const LANE_W: f32 = 24.0;
+/// stroke width of graph edges
+const EDGE_W: f32 = 2.2;
 const HEADER_H: f32 = 24.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -124,7 +126,7 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
         let mut pills: Vec<Pill> = Vec::new();
         let mut overlay: Option<(usize, Rect)> = None;
         let yc = |view_row: usize| origin.y + view_row as f32 * ROW_H + ROW_H / 2.0;
-        let lane_x = |lane: u16| cols.graph.0 + 14.0 + lane as f32 * LANE_W;
+        let lane_x = |lane: u16| cols.graph.0 + 18.0 + lane as f32 * LANE_W;
 
         // ------------------------------------------------ hit testing
         let pointer = ui.ctx().pointer_latest_pos().filter(|p| vis.contains(*p) && ui.clip_rect().contains(*p));
@@ -190,21 +192,30 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
                 for e in graph.edges_of(r) {
                     let p0 = Pos2::new(lane_x(e.from), yc(r - 1 + w));
                     let p1 = Pos2::new(lane_x(e.to), yc(r + w));
-                    let stroke = Stroke::new(2.0, lane_color(e.color as usize));
+                    let stroke = Stroke::new(EDGE_W, lane_color(e.color as usize));
                     if e.from == e.to {
                         gp.line_segment([p0, p1], stroke);
                     } else {
                         let converge = e.to == row.lane;
                         let spawn = e.from == prev_lane;
-                        let (c1, c2) = if converge && !spawn {
-                            (Pos2::new(p0.x, p1.y), Pos2::new(p0.x, p1.y))
-                        } else if spawn && !converge {
-                            (Pos2::new(p1.x, p0.y), Pos2::new(p1.x, p0.y))
-                        } else {
-                            let my = (p0.y + p1.y) / 2.0;
-                            (Pos2::new(p0.x, my), Pos2::new(p1.x, my))
+                        // GitKraken-like elbows: the horizontal part sits on the row of the
+                        // node in the leftmost lane, the vertical part in the other lane.
+                        let horizontal_first = match (spawn, converge) {
+                            (true, false) => Some(true),
+                            (false, true) => Some(false),
+                            (true, true) => Some(p0.x < p1.x),
+                            _ => None,
                         };
-                        gp.add(Shape::CubicBezier(CubicBezierShape::from_points_stroke([p0, c1, c2, p1], false, Color32::TRANSPARENT, stroke)));
+                        match horizontal_first {
+                            Some(h) => {
+                                gp.add(Shape::line(elbow(p0, p1, h, 12.0), stroke));
+                            }
+                            None => {
+                                let my = (p0.y + p1.y) / 2.0;
+                                let (c1, c2) = (Pos2::new(p0.x, my), Pos2::new(p1.x, my));
+                                gp.add(Shape::CubicBezier(CubicBezierShape::from_points_stroke([p0, c1, c2, p1], false, Color32::TRANSPARENT, stroke)));
+                            }
+                        }
                     }
                 }
             }
@@ -213,7 +224,7 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
                 let r = graph.rows.len() - 1;
                 for l in 0..graph.rows[r].width {
                     let x = lane_x(l);
-                    gp.line_segment([Pos2::new(x, yc(r + w)), Pos2::new(x, yc(r + w) + ROW_H)], Stroke::new(2.0, lane_color(l as usize).gamma_multiply(0.4)));
+                    gp.line_segment([Pos2::new(x, yc(r + w)), Pos2::new(x, yc(r + w) + ROW_H)], Stroke::new(EDGE_W, lane_color(l as usize).gamma_multiply(0.4)));
                 }
             }
         }
@@ -227,11 +238,11 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
             if cx.settings.columns.show_graph {
                 if let Some(hr) = head_row {
                     let y1 = yc(hr + w).min(vis.bottom() + ROW_H);
-                    let shapes = Shape::dashed_line(&[Pos2::new(x, y + 9.0), Pos2::new(x, y1)], Stroke::new(2.0, lane_color(lane as usize).gamma_multiply(0.8)), 4.0, 3.0);
+                    let shapes = Shape::dashed_line(&[Pos2::new(x, y + 11.0), Pos2::new(x, y1)], Stroke::new(EDGE_W, lane_color(lane as usize).gamma_multiply(0.8)), 4.0, 3.0);
                     gp.extend(shapes);
                 }
-                gp.circle_filled(Pos2::new(x, y), 9.0, pal.bg);
-                let dash = Shape::dashed_line(&circle_points(Pos2::new(x, y), 9.0, 24), Stroke::new(2.0, lane_color(lane as usize)), 3.0, 2.5);
+                gp.circle_filled(Pos2::new(x, y), 11.0, pal.bg);
+                let dash = Shape::dashed_line(&circle_points(Pos2::new(x, y), 11.0, 28), Stroke::new(2.0, lane_color(lane as usize)), 3.0, 2.5);
                 gp.extend(dash);
             }
             let total = tab.status.total();
@@ -294,20 +305,33 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
             // node
             if cx.settings.columns.show_graph {
                 let p = Pos2::new(x, y);
-                if is_stash {
-                    let rr = Rect::from_center_size(p, Vec2::splat(14.0));
-                    gp.rect_filled(rr, CornerRadius::same(2), pal.bg);
-                    gp.rect_stroke(rr, CornerRadius::same(2), Stroke::new(2.0, color), StrokeKind::Middle);
+                let is_head = head_oid == Some(c.oid);
+                let selected = selected_row == Some(r);
+                let outer = if is_stash {
+                    let rr = Rect::from_center_size(p, Vec2::splat(16.0));
+                    gp.rect_filled(rr, CornerRadius::same(3), pal.bg);
+                    gp.rect_stroke(rr, CornerRadius::same(3), Stroke::new(2.0, color), StrokeKind::Middle);
+                    gp.text(p, Align2::CENTER_CENTER, icon::STASH, FontId::proportional(11.0), color);
+                    9.0
                 } else if c.parents.len() > 1 {
-                    gp.circle_filled(p, 5.5, color);
-                } else if avatars {
-                    gp.circle_filled(p, 11.0, color);
-                    paint_avatar(&gp, p, 8.5, &c.author, &c.email);
-                } else {
+                    // merge commits: small hollow-centred dot (GitKraken style)
                     gp.circle_filled(p, 6.5, color);
-                }
-                if head_oid == Some(c.oid) {
-                    gp.circle_stroke(p, if c.parents.len() > 1 { 8.0 } else if avatars { 13.0 } else { 9.0 }, Stroke::new(1.5, pal.text));
+                    gp.circle_filled(p, 2.5, pal.bg);
+                    6.5
+                } else if avatars {
+                    // lane-coloured ring around the author's picture
+                    gp.circle_filled(p, 12.5, color);
+                    gp.circle_filled(p, 10.5, pal.bg);
+                    paint_avatar(&gp, p, 10.0, &c.author, &c.email);
+                    12.5
+                } else {
+                    gp.circle_filled(p, 7.0, color);
+                    gp.circle_filled(p, 3.0, pal.bg.gamma_multiply(0.6));
+                    7.0
+                };
+                if is_head || selected {
+                    let ring = if is_head { pal.text } else { color.gamma_multiply(0.8) };
+                    gp.circle_stroke(p, outer + 2.5, Stroke::new(if is_head { 2.0 } else { 1.5 }, ring));
                 }
             }
             // message
@@ -341,13 +365,21 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
             let items = ref_items(&labels);
             let color = lane_color(graph.rows[r].lane as usize);
             let lp = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Middle, ui.scope_id().with("ref_overlay_layer")));
-            let h = items.len() as f32 * 22.0 + 6.0;
-            let bg = Rect::from_min_size(Pos2::new(cell.left() + 2.0, cell.top()), Vec2::new(cell.width() - 4.0, h));
-            lp.rect_filled(bg.expand(1.0), CornerRadius::same(6), pal.border);
-            lp.rect_filled(bg, CornerRadius::same(6), pal.panel);
+            let h = items.len() as f32 * 24.0 + 6.0;
+            // as wide as the widest label (not the whole column)
+            let max_w = cell.width() - 14.0;
+            let widest = items
+                .iter()
+                .map(|it| ui.fonts_mut(|f| f.layout_no_wrap(format!("{} {}", it.icons, it.name), FontId::proportional(12.0), Color32::WHITE).size().x) + 12.0)
+                .fold(0.0f32, f32::max)
+                .min(max_w);
+            let bg = Rect::from_min_size(Pos2::new(cell.left() + 2.0, cell.top()), Vec2::new(widest + 10.0, h));
+            lp.add(egui::Shape::rect_filled(bg.translate(Vec2::new(0.0, 2.0)).expand(2.0), CornerRadius::same(8), Color32::from_black_alpha(90)));
+            lp.rect_filled(bg.expand(1.0), CornerRadius::same(7), pal.border);
+            lp.rect_filled(bg, CornerRadius::same(7), pal.panel);
             for (i, it) in items.iter().enumerate() {
-                let y = bg.top() + 14.0 + i as f32 * 22.0;
-                let rect = paint_pill(&lp, ui, Pos2::new(bg.left() + 5.0, y), &it.name, &it.icons, color, bg.width() - 10.0, it.is_head);
+                let y = bg.top() + 15.0 + i as f32 * 24.0;
+                let rect = paint_pill(&lp, ui, Pos2::new(bg.left() + 5.0, y), &it.name, &it.icons, color, widest, it.is_head);
                 pills.push(Pill { rect, label: it.primary.clone(), row: r, overlay: true });
             }
             overlay_rect = Some((r, bg.union(cell)));
@@ -397,8 +429,15 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
         }
     }
     let ctx_id = ui.scope_id().with("graph_ctx_target");
+    let ctx_label_id = ui.scope_id().with("graph_ctx_label");
     if resp.secondary_clicked() {
         ui.data_mut(|d| d.insert_temp(ctx_id, hovered));
+        // the exact label under the pointer (inline or in the expanded list)
+        let ptr = ui.ctx().pointer_latest_pos();
+        let pill = ptr.and_then(|p| {
+            pills.iter().filter(|x| x.overlay).chain(pills.iter().filter(|x| !x.overlay)).find(|x| x.rect.expand(2.0).contains(p)).map(|x| (x.label.clone(), x.row))
+        });
+        ui.data_mut(|d| d.insert_temp(ctx_label_id, pill));
         if let Some(Hit::Row(r)) | Some(Hit::Ref(r)) = hovered {
             if !matches!(tab.selection, Selection::Compare(..)) {
                 tab.select_commit(graph.commits[r].oid, cx.jobs);
@@ -406,15 +445,17 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
         }
     }
     let target: Option<Hit> = ui.data(|d| d.get_temp(ctx_id)).flatten();
-    resp.context_menu(|ui| match target {
-        Some(Hit::Ref(r)) => {
+    let target_label: Option<(RefLabel, usize)> = ui.data(|d| d.get_temp::<Option<(RefLabel, usize)>>(ctx_label_id)).flatten();
+    resp.context_menu(|ui| match (target, target_label.clone()) {
+        (_, Some((label, _row))) => one_ref_menu(tab, ui, cx, &label),
+        (Some(Hit::Ref(r)), None) => {
             let oid = graph.commits[r].oid;
             let labels = graph.refs.get(&oid).cloned().unwrap_or_default();
             ref_menus(tab, ui, cx, &labels);
             ui.separator();
             ui.menu_button(format!("Commit {}", &oid.to_string()[..7]), |ui| super::menus::commit_menu(tab, ui, cx, oid));
         }
-        Some(Hit::Row(r)) => {
+        (Some(Hit::Row(r)), None) => {
             let oid = graph.commits[r].oid;
             if let Selection::Compare(a, b) = tab.selection.clone() {
                 if ui.button("Copy SHAs").clicked() {
@@ -425,7 +466,7 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
             }
             super::menus::commit_menu(tab, ui, cx, oid);
         }
-        Some(Hit::Wip) => {
+        (Some(Hit::Wip), None) => {
             if ui.button("Stage all changes").clicked() {
                 tab.stage_all(cx.jobs);
                 ui.close();
@@ -537,6 +578,29 @@ fn ref_items(labels: &[RefLabel]) -> Vec<RefItem> {
 
 /// Draws the labels of a row side by side; returns their rects and whether some are hidden.
 #[allow(clippy::too_many_arguments)]
+/// Polyline from `a` to `b` made of a straight horizontal and vertical part joined
+/// by a rounded corner of radius `r`.
+fn elbow(a: Pos2, b: Pos2, horizontal_first: bool, r: f32) -> Vec<Pos2> {
+    let dx = b.x - a.x;
+    let dy = b.y - a.y;
+    let r = r.min(dx.abs()).min(dy.abs());
+    let (sx, sy) = (dx.signum(), dy.signum());
+    // centre of the rounded corner
+    let center = if horizontal_first { Pos2::new(b.x - sx * r, a.y + sy * r) } else { Pos2::new(a.x + sx * r, b.y - sy * r) };
+    let mut pts = vec![a];
+    const N: usize = 8;
+    // sweep 90° from the first leg's end to the second leg's start
+    let a0 = if horizontal_first { Vec2::new(0.0, -sy) } else { Vec2::new(-sx, 0.0) };
+    let a1 = if horizontal_first { Vec2::new(sx, 0.0) } else { Vec2::new(0.0, sy) };
+    for i in 0..=N {
+        let t = i as f32 / N as f32 * std::f32::consts::FRAC_PI_2;
+        let v = a0 * t.cos() + a1 * t.sin();
+        pts.push(center + v * r);
+    }
+    pts.push(b);
+    pts
+}
+
 fn draw_refs(ui: &Ui, painter: &egui::Painter, cols: Cols, y: f32, node_x: f32, labels: &[RefLabel], color: Color32, connect: bool, _pal: &Palette, row: usize) -> (Vec<Pill>, bool) {
     let items = ref_items(labels);
     let mut out = Vec::new();
@@ -547,30 +611,18 @@ fn draw_refs(ui: &Ui, painter: &egui::Painter, cols: Cols, y: f32, node_x: f32, 
     let right = cols.refs.1 - 6.0;
     let clip = Rect::from_min_max(Pos2::new(cols.refs.0, y - ROW_H / 2.0), Pos2::new(cols.refs.1, y + ROW_H / 2.0));
     let p = painter.with_clip_rect(clip.intersect(ui.clip_rect()));
-    let mut x = left;
-    let mut shown = 0;
-    let mut truncated = false;
-    for (i, it) in items.iter().enumerate() {
-        let remaining = items.len() - i - 1;
-        let reserve = if remaining > 0 { 28.0 } else { 0.0 };
-        let avail = right - x - reserve;
-        if avail < 40.0 && i > 0 {
-            break;
-        }
-        let rect = paint_pill(&p, ui, Pos2::new(x, y), &it.name, &it.icons, color, avail.max(40.0), it.is_head);
-        truncated |= rect.width() >= avail - 0.5;
-        out.push(Pill { rect, label: it.primary.clone(), row, overlay: false });
-        x = rect.right() + 4.0;
-        shown += 1;
-        if truncated {
-            break;
-        }
-    }
-    let hidden = items.len() - shown;
-    let mut end = x - 4.0;
+    // GitKraken style: the main label only, followed by "+N" for the others
+    let hidden = items.len() - 1;
+    let reserve = if hidden > 0 { 30.0 } else { 0.0 };
+    let it = &items[0];
+    let avail = (right - left - reserve).max(40.0);
+    let rect = paint_pill(&p, ui, Pos2::new(left, y), &it.name, &it.icons, color, avail, it.is_head);
+    let truncated = rect.width() >= avail - 0.5;
+    out.push(Pill { rect, label: it.primary.clone(), row, overlay: false });
+    let mut end = rect.right();
     if hidden > 0 {
-        let r2 = Rect::from_min_size(Pos2::new(x, y - 9.0), Vec2::new(24.0, 18.0));
-        p.rect_filled(r2, CornerRadius::same(4), color.gamma_multiply(0.55));
+        let r2 = Rect::from_min_size(Pos2::new(rect.right() + 4.0, y - 9.0), Vec2::new(26.0, 18.0));
+        p.rect_filled(r2, CornerRadius::same(9), color.gamma_multiply(0.55));
         p.text(r2.center(), Align2::CENTER_CENTER, format!("+{hidden}"), FontId::proportional(11.0), Color32::WHITE);
         end = r2.right();
     }

@@ -27,13 +27,13 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
 fn file_row(ui: &mut Ui, f: &FileChange, selected: bool, cx: &Ctx, tree_depth: Option<usize>, hover_btn: Option<(&str, &str)>) -> (egui::Response, bool) {
     let pal = cx.pal;
     let w = ui.available_width();
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 22.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 24.0), Sense::click());
     if selected {
-        ui.painter().rect_filled(rect, CornerRadius::ZERO, pal.selection);
+        ui.painter().rect_filled(rect.shrink2(Vec2::new(4.0, 1.0)), CornerRadius::same(5), pal.selection);
     } else if resp.hovered() {
-        ui.painter().rect_filled(rect, CornerRadius::ZERO, pal.hover);
+        ui.painter().rect_filled(rect.shrink2(Vec2::new(4.0, 1.0)), CornerRadius::same(5), pal.hover);
     }
-    let indent = tree_depth.map(|d| d as f32 * 14.0).unwrap_or(0.0);
+    let indent = tree_depth.map(|d| 18.0 + d as f32 * 14.0).unwrap_or(4.0);
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(Vec2::new(6.0, 0.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
     child.add_space(indent);
     change_badge(&mut child, f.kind, &pal);
@@ -45,7 +45,8 @@ fn file_row(ui: &mut Ui, f: &FileChange, selected: bool, cx: &Ctx, tree_depth: O
     let avail = (child.available_width() - btn_w - stats_w).max(40.0);
     let (lrect, _) = child.allocate_exact_size(Vec2::new(avail, 20.0), Sense::hover());
     let mut job = egui::text::LayoutJob::default();
-    job.append(name, 0.0, egui::TextFormat::simple(FontId::proportional(13.0), pal.text));
+    let name_color = if f.kind == ChangeKind::Unchanged { pal.text_weak } else { pal.text };
+    job.append(name, 0.0, egui::TextFormat::simple(FontId::proportional(13.5), name_color));
     if tree_depth.is_none() && !dir.is_empty() {
         job.append(&format!("  {dir}"), 0.0, egui::TextFormat::simple(FontId::proportional(11.5), pal.text_weak));
     }
@@ -206,39 +207,154 @@ fn is_open(tab: &RepoTab, path: &str, src: &DiffSource) -> bool {
     matches!(&tab.view, CenterView::Diff(d) if d.path == path && &d.source == src)
 }
 
-fn file_list(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx, files: &[FileChange], src: DiffSource, at: Option<Oid>) {
-    let tree = tab.file_tree_view;
-    if tree {
-        let paths: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
-        for (depth, name, _full, leaf, idx) in widgets::path_tree(&paths) {
-            if !leaf {
-                ui.horizontal(|ui| {
-                    ui.add_space(6.0 + depth as f32 * 14.0);
-                    ui.label(RichText::new(format!("\u{e2c8} {name}")).color(cx.pal.text_weak));
-                });
+enum TreeItem {
+    Dir { depth: usize, name: String, key: String, collapsed: bool, files: Vec<String> },
+    File { depth: usize, idx: usize },
+}
+
+/// Flattens files into visible tree rows, honouring collapsed folders.
+fn tree_items(files: &[FileChange], list: &str, collapsed: &std::collections::HashSet<String>) -> Vec<TreeItem> {
+    let paths: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
+    let mut out = Vec::new();
+    let mut skip: Option<usize> = None;
+    for (depth, name, full, leaf, idx) in widgets::path_tree(&paths) {
+        if let Some(d) = skip {
+            if depth > d {
                 continue;
             }
-            let f = &files[idx];
-            let (resp, _) = file_row(ui, f, is_open(tab, &f.path, &src), cx, Some(depth), None);
-            if resp.clicked() {
-                if f.kind == ChangeKind::Unchanged {
-                    super::blame_view::open_blame(tab, cx, f.path.clone(), at);
-                } else {
-                    tab.open_diff(src.clone(), f, false, cx.settings, cx.jobs);
+            skip = None;
+        }
+        if leaf {
+            out.push(TreeItem::File { depth, idx });
+        } else {
+            let key = format!("{list}:{full}");
+            let is_collapsed = collapsed.contains(&key);
+            let prefix = format!("{full}/");
+            let dir_files: Vec<String> = files.iter().filter(|f| f.path.starts_with(&prefix)).map(|f| f.path.clone()).collect();
+            out.push(TreeItem::Dir { depth, name, key, collapsed: is_collapsed, files: dir_files });
+            if is_collapsed {
+                skip = Some(depth);
+            }
+        }
+    }
+    out
+}
+
+/// Folder row of a file tree. Returns the response (click toggles).
+fn dir_row(ui: &mut Ui, depth: usize, name: &str, collapsed: bool, count: usize, pal: &crate::theme::Palette) -> egui::Response {
+    let w = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 24.0), Sense::click());
+    if resp.hovered() {
+        ui.painter().rect_filled(rect.shrink2(Vec2::new(4.0, 1.0)), CornerRadius::same(5), pal.hover);
+    }
+    let x = rect.left() + 12.0 + depth as f32 * 14.0;
+    let cy = rect.center().y;
+    ui.painter().text(egui::pos2(x, cy), Align2::CENTER_CENTER, if collapsed { icon::CHEVRON } else { icon::EXPAND }, FontId::proportional(14.0), pal.text_weak);
+    ui.painter().text(egui::pos2(x + 17.0, cy), Align2::CENTER_CENTER, if collapsed { icon::FOLDER } else { icon::FOLDER_OPEN }, FontId::proportional(15.0), pal.text_weak);
+    let tr = egui::Rect::from_min_max(egui::pos2(x + 29.0, rect.top()), egui::pos2(rect.right() - 30.0, rect.bottom()));
+    ui.painter().with_clip_rect(tr).text(egui::pos2(tr.left(), cy), Align2::LEFT_CENTER, name, FontId::proportional(13.5), pal.text);
+    ui.painter().text(rect.right_center() - Vec2::new(10.0, 0.0), Align2::RIGHT_CENTER, count.to_string(), FontId::proportional(11.0), pal.text_weak);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+fn toggle_dir(tab: &mut RepoTab, key: &str) {
+    if !tab.collapsed_dirs.remove(key) {
+        tab.collapsed_dirs.insert(key.to_string());
+    }
+}
+
+/// "Expand all / Collapse all" for a list.
+fn set_all_dirs(tab: &mut RepoTab, files: &[FileChange], list: &str, collapse: bool) {
+    let prefix = format!("{list}:");
+    tab.collapsed_dirs.retain(|k| !k.starts_with(&prefix));
+    if collapse {
+        for f in files {
+            let mut p = f.path.as_str();
+            while let Some(i) = p.rfind('/') {
+                p = &p[..i];
+                tab.collapsed_dirs.insert(format!("{list}:{p}"));
+            }
+        }
+    }
+}
+
+/// Header with change counts, Path | Tree switch and (optionally) "View all files".
+fn files_toolbar(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx, files: &[FileChange], list: &str, view_all: bool) {
+    let pal = cx.pal;
+    let count = |k: &[ChangeKind]| files.iter().filter(|f| k.contains(&f.kind)).count();
+    let modified = count(&[ChangeKind::Modified, ChangeKind::Renamed, ChangeKind::Typechange, ChangeKind::Conflicted]);
+    let added = count(&[ChangeKind::Added, ChangeKind::Untracked, ChangeKind::Copied]);
+    let deleted = count(&[ChangeKind::Deleted]);
+    egui::Frame::new().inner_margin(egui::Margin::symmetric(10, 4)).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            if modified > 0 {
+                ui.label(RichText::new(format!("{} {modified} modified", icon::PENCIL)).color(widgets::change_color(ChangeKind::Modified, &pal)).size(12.0));
+            }
+            if added > 0 {
+                ui.label(RichText::new(format!("{} {added} added", icon::PLUS)).color(pal.success).size(12.0));
+            }
+            if deleted > 0 {
+                ui.label(RichText::new(format!("{} {deleted} deleted", icon::MINUS)).color(pal.error).size(12.0));
+            }
+        });
+        ui.add_space(2.0);
+        ui.horizontal(|ui| {
+            let mut tree = cx.settings.file_tree_view;
+            if widgets::segmented(ui, &mut tree, &[(false, icon::LOG, "Path"), (true, icon::WORKTREE, "Tree")], &pal) {
+                cx.settings.file_tree_view = tree;
+            }
+            if view_all {
+                ui.add_space(6.0);
+                ui.checkbox(&mut cx.settings.view_all_files, "View all files");
+            }
+            if cx.settings.file_tree_view {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if widgets::small_icon_button(ui, icon::UP, "Collapse all folders").clicked() {
+                        set_all_dirs(tab, files, list, true);
+                    }
+                    if widgets::small_icon_button(ui, icon::DOWN, "Expand all folders").clicked() {
+                        set_all_dirs(tab, files, list, false);
+                    }
+                });
+            }
+        });
+    });
+}
+
+fn file_list(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx, files: &[FileChange], src: DiffSource, at: Option<Oid>) {
+    let list = if at.is_some() { "c" } else { "r" };
+    let open_file = |tab: &mut RepoTab, cx: &mut Ctx, f: &FileChange| {
+        if f.kind == ChangeKind::Unchanged {
+            super::blame_view::open_blame(tab, cx, f.path.clone(), at);
+        } else {
+            tab.open_diff(src.clone(), f, false, cx.settings, cx.jobs);
+        }
+    };
+    if cx.settings.file_tree_view {
+        let items = tree_items(files, list, &tab.collapsed_dirs);
+        for it in items {
+            match it {
+                TreeItem::Dir { depth, name, key, collapsed, files: dir_files } => {
+                    if dir_row(ui, depth, &name, collapsed, dir_files.len(), &cx.pal).clicked() {
+                        toggle_dir(tab, &key);
+                    }
+                }
+                TreeItem::File { depth, idx } => {
+                    let f = &files[idx];
+                    let (resp, _) = file_row(ui, f, is_open(tab, &f.path, &src), cx, Some(depth), None);
+                    if resp.clicked() {
+                        open_file(tab, cx, f);
+                    }
+                    let f2 = f.clone();
+                    resp.context_menu(|ui| file_context_menu(tab, ui, cx, &f2, at, None));
                 }
             }
-            let f2 = f.clone();
-            resp.context_menu(|ui| file_context_menu(tab, ui, cx, &f2, at, None));
         }
     } else {
         for f in files {
             let (resp, _) = file_row(ui, f, is_open(tab, &f.path, &src), cx, None, None);
             if resp.clicked() {
-                if f.kind == ChangeKind::Unchanged {
-                    super::blame_view::open_blame(tab, cx, f.path.clone(), at);
-                } else {
-                    tab.open_diff(src.clone(), f, false, cx.settings, cx.jobs);
-                }
+                open_file(tab, cx, f);
             }
             let f2 = f.clone();
             resp.context_menu(|ui| file_context_menu(tab, ui, cx, &f2, at, None));
@@ -314,24 +430,13 @@ fn commit(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx, oid: Oid) {
                 ui.label(RichText::new(format!("{} changed file(s)", d.files.len())).strong());
                 ui.label(RichText::new(format!("+{adds}")).color(pal.success).size(11.5));
                 ui.label(RichText::new(format!("-{dels}")).color(pal.error).size(11.5));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.selectable_label(tab.file_tree_view, "Tree").clicked() {
-                        tab.file_tree_view = true;
-                    }
-                    if ui.selectable_label(!tab.file_tree_view, "Path").clicked() {
-                        tab.file_tree_view = false;
-                    }
-                });
             });
         });
-        egui::Frame::new().inner_margin(egui::Margin::symmetric(10, 0)).show(ui, |ui| {
-            if ui.checkbox(&mut tab.view_all_files, "View all files").changed() && tab.view_all_files {
-                tab.file_tree_view = true;
-            }
-        });
+        let changed_files = d.files.clone();
+        files_toolbar(tab, ui, cx, &changed_files, "c", true);
         ui.spacing_mut().item_spacing.y = 0.0;
         let mut files = d.files.clone();
-        if tab.view_all_files {
+        if cx.settings.view_all_files {
             tab.ensure_all_files(oid, cx.jobs);
             match &tab.all_files {
                 Some((o, all)) if *o == oid => {
@@ -390,16 +495,10 @@ fn wip(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
         ui.horizontal(|ui| {
             ui.label(RichText::new(format!("{} file change(s) on", tab.status.total())).color(pal.text_weak));
             ui.label(RichText::new(tab.head_branch().unwrap_or("detached HEAD")).strong());
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.selectable_label(tab.stage_tree_view, "Tree").clicked() {
-                    tab.stage_tree_view = true;
-                }
-                if ui.selectable_label(!tab.stage_tree_view, "Path").clicked() {
-                    tab.stage_tree_view = false;
-                }
-            });
         });
     });
+    let all_wip: Vec<FileChange> = tab.status.unstaged.iter().chain(tab.status.staged.iter()).cloned().collect();
+    files_toolbar(tab, ui, cx, &all_wip, "w", false);
 
     egui::Panel::bottom(egui::Id::unique(("commit_box", tab.id)))
         .frame(egui::Frame::new().stroke(egui::Stroke::new(1.0, pal.border)))
@@ -496,28 +595,28 @@ fn staged_list(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx, files: &[FileChange
         let f2 = f.clone();
         resp.context_menu(|ui| file_context_menu(tab, ui, cx, &f2, None, Some(staged)));
     };
-    if tab.stage_tree_view {
-        let paths: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
-        for (depth, name, full, leaf, idx) in widgets::path_tree(&paths) {
-            if !leaf {
-                let r = ui.horizontal(|ui| {
-                    ui.add_space(6.0 + depth as f32 * 14.0);
-                    ui.label(RichText::new(format!("\u{e2c8} {name}")).color(cx.pal.text_weak));
-                });
-                let dir_files: Vec<String> = files.iter().filter(|f| f.path.starts_with(&format!("{full}/"))).map(|f| f.path.clone()).collect();
-                r.response.interact(Sense::click()).context_menu(|ui| {
-                    if ui.button(if staged { "Unstage folder" } else { "Stage folder" }).clicked() {
-                        if staged {
-                            tab.unstage_files(cx.jobs, dir_files.clone());
-                        } else {
-                            tab.stage_files(cx.jobs, dir_files.clone());
-                        }
-                        ui.close();
+    if cx.settings.file_tree_view {
+        let list = if staged { "s" } else { "u" };
+        for it in tree_items(files, list, &tab.collapsed_dirs) {
+            match it {
+                TreeItem::Dir { depth, name, key, collapsed, files: dir_files } => {
+                    let r = dir_row(ui, depth, &name, collapsed, dir_files.len(), &cx.pal);
+                    if r.clicked() {
+                        toggle_dir(tab, &key);
                     }
-                });
-                continue;
+                    r.context_menu(|ui| {
+                        if ui.button(if staged { "Unstage folder" } else { "Stage folder" }).clicked() {
+                            if staged {
+                                tab.unstage_files(cx.jobs, dir_files.clone());
+                            } else {
+                                tab.stage_files(cx.jobs, dir_files.clone());
+                            }
+                            ui.close();
+                        }
+                    });
+                }
+                TreeItem::File { depth, idx } => render(tab, ui, cx, &files[idx], Some(depth)),
             }
-            render(tab, ui, cx, &files[idx], Some(depth));
         }
     } else {
         for f in files {
@@ -528,12 +627,12 @@ fn staged_list(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx, files: &[FileChange
 
 fn list_header(ui: &mut Ui, title: &str, button: Option<(&str, &mut bool)>, pal: &crate::theme::Palette) {
     let w = ui.available_width();
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 26.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 32.0), Sense::hover());
     ui.painter().rect_filled(rect, CornerRadius::ZERO, pal.panel_alt);
-    ui.painter().text(rect.left_center() + Vec2::new(10.0, 0.0), Align2::LEFT_CENTER, title, FontId::proportional(12.5), pal.text);
+    ui.painter().text(rect.left_center() + Vec2::new(12.0, 0.0), Align2::LEFT_CENTER, title, crate::theme::medium(13.0), pal.text);
     if let Some((label, clicked)) = button {
-        let br = egui::Rect::from_min_size(rect.right_top() - Vec2::new(140.0, -3.0), Vec2::new(134.0, 20.0));
-        let resp = ui.put(br, egui::Button::new(RichText::new(label).size(11.0)).small());
+        let br = egui::Rect::from_min_size(rect.right_top() + Vec2::new(-150.0, 4.0), Vec2::new(142.0, 24.0));
+        let resp = ui.put(br, egui::Button::new(RichText::new(label).size(12.0)).fill(pal.accent.gamma_multiply(0.22)).stroke(egui::Stroke::new(1.0, pal.accent.gamma_multiply(0.6))));
         if resp.clicked() {
             *clicked = true;
         }

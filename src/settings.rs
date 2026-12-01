@@ -231,6 +231,8 @@ pub struct Settings {
     pub tab_size: usize,
     pub word_wrap: bool,
     pub show_avatars: bool,
+    /// download author pictures from Gravatar / GitHub
+    pub gravatar: bool,
     pub profiles: Vec<Profile>,
     pub active_profile: usize,
     pub ssh: SshSettings,
@@ -246,6 +248,9 @@ pub struct Settings {
     pub per_repo: HashMap<String, RepoSettings>,
     pub sidebar_open: bool,
     pub sidebar_collapsed: bool,
+    /// file lists shown as a tree (commit details and staging area)
+    pub file_tree_view: bool,
+    pub view_all_files: bool,
     pub detail_open: bool,
     pub commit_summary_limit: usize,
     pub confirm_dangerous: bool,
@@ -257,6 +262,12 @@ pub struct Settings {
     pub skipped_version: String,
     /// GitHub token used to read releases of a private repository
     pub update_token: String,
+    /// MCP server (`FalconGit --mcp`): allow commits, branches, merges...
+    pub mcp_allow_write: bool,
+    /// MCP server: allow fetch / pull / push
+    pub mcp_allow_network: bool,
+    /// MCP server: allow discard, hard reset, force push, deletions
+    pub mcp_allow_destructive: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default, PartialEq)]
@@ -289,6 +300,7 @@ impl Default for Settings {
             tab_size: 4,
             word_wrap: false,
             show_avatars: true,
+            gravatar: true,
             profiles: vec![Profile { name: "Default".into(), ..Default::default() }],
             active_profile: 0,
             ssh: SshSettings::default(),
@@ -304,6 +316,8 @@ impl Default for Settings {
             per_repo: HashMap::new(),
             sidebar_open: true,
             sidebar_collapsed: false,
+            file_tree_view: true,
+            view_all_files: false,
             detail_open: true,
             commit_summary_limit: 72,
             confirm_dangerous: true,
@@ -314,6 +328,9 @@ impl Default for Settings {
             check_updates: true,
             skipped_version: String::new(),
             update_token: String::new(),
+            mcp_allow_write: true,
+            mcp_allow_network: true,
+            mcp_allow_destructive: false,
         }
     }
 }

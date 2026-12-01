@@ -20,41 +20,121 @@ pub fn show(app: &mut FalconApp, ui: &mut Ui, pal: &Palette) {
     }
 }
 
+/// The window has no native title bar (except on macOS): the tab strip acts as one.
+pub const CUSTOM_TITLEBAR: bool = cfg!(not(target_os = "macos"));
+const STRIP_H: f32 = 36.0;
+
+fn window_button(ui: &mut Ui, kind: u8, pal: &Palette, maximized: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(46.0, STRIP_H), Sense::click());
+    let hovered = resp.hovered();
+    if hovered {
+        let fill = if kind == 2 { Color32::from_rgb(0xc4, 0x2b, 0x1c) } else { pal.hover.gamma_multiply(2.5) };
+        ui.painter().rect_filled(rect, CornerRadius::ZERO, fill);
+    }
+    let c = rect.center();
+    let col = if hovered && kind == 2 { Color32::WHITE } else { pal.text };
+    let st = Stroke::new(1.0, col);
+    let p = ui.painter();
+    match kind {
+        0 => {
+            p.line_segment([egui::pos2(c.x - 5.0, c.y), egui::pos2(c.x + 5.0, c.y)], st);
+        }
+        1 => {
+            if maximized {
+                p.rect_stroke(egui::Rect::from_center_size(c + Vec2::new(-1.5, 1.5), Vec2::splat(8.0)), CornerRadius::same(1), st, egui::StrokeKind::Middle);
+                p.line_segment([egui::pos2(c.x - 3.0, c.y - 5.0), egui::pos2(c.x + 5.0, c.y - 5.0)], st);
+                p.line_segment([egui::pos2(c.x + 5.0, c.y - 5.0), egui::pos2(c.x + 5.0, c.y + 3.0)], st);
+            } else {
+                p.rect_stroke(egui::Rect::from_center_size(c, Vec2::splat(10.0)), CornerRadius::same(1), st, egui::StrokeKind::Middle);
+            }
+        }
+        _ => {
+            p.line_segment([c + Vec2::new(-5.0, -5.0), c + Vec2::new(5.0, 5.0)], st);
+            p.line_segment([c + Vec2::new(-5.0, 5.0), c + Vec2::new(5.0, -5.0)], st);
+        }
+    }
+    resp
+}
+
+/// Lets the user resize the undecorated window from its edges.
+pub fn edge_resize(ctx: &egui::Context) {
+    if !CUSTOM_TITLEBAR || ctx.input(|i| i.viewport().maximized.unwrap_or(false) || i.viewport().fullscreen.unwrap_or(false)) {
+        return;
+    }
+    let Some(p) = ctx.input(|i| i.pointer.latest_pos()) else { return };
+    let r = ctx.viewport_rect();
+    let m = 5.0;
+    let (l, rr, t, b) = (p.x - r.left() < m, r.right() - p.x < m, p.y - r.top() < m, r.bottom() - p.y < m);
+    use egui::viewport::ResizeDirection as D;
+    let dir = match (l, rr, t, b) {
+        (true, _, true, _) => Some(D::NorthWest),
+        (_, true, true, _) => Some(D::NorthEast),
+        (true, _, _, true) => Some(D::SouthWest),
+        (_, true, _, true) => Some(D::SouthEast),
+        (true, ..) => Some(D::West),
+        (_, true, ..) => Some(D::East),
+        (_, _, true, _) => Some(D::North),
+        (_, _, _, true) => Some(D::South),
+        _ => None,
+    };
+    if let Some(d) = dir {
+        let icon = match d {
+            D::North | D::South => egui::CursorIcon::ResizeVertical,
+            D::East | D::West => egui::CursorIcon::ResizeHorizontal,
+            D::NorthWest | D::SouthEast => egui::CursorIcon::ResizeNwSe,
+            _ => egui::CursorIcon::ResizeNeSw,
+        };
+        ctx.set_cursor_icon(icon);
+        if ctx.input(|i| i.pointer.primary_pressed()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(d));
+        }
+    }
+}
+
 fn tab_strip(app: &mut FalconApp, ui: &mut Ui, pal: &Palette) {
     egui::Panel::top("tab_strip")
-        .exact_size(32.0)
-        .frame(Frame::new().fill(pal.header).inner_margin(Margin { left: 6, right: 6, top: 3, bottom: 0 }))
+        .exact_size(STRIP_H)
+        .frame(Frame::new().fill(pal.header).inner_margin(Margin { left: 8, right: 0, top: 0, bottom: 0 }))
         .show(ui, |ui| {
-            ui.horizontal(|ui| {
+            ui.horizontal_centered(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
+                // app mark
+                ui.label(RichText::new(widgets::icon::BRANCH).size(17.0).color(pal.accent));
+                ui.add_space(6.0);
                 let mut select = None;
                 let mut close = None;
+                let n = app.tabs.len().max(1) as f32;
+                let w = ((ui.available_width() - 360.0) / n).clamp(110.0, 190.0);
                 for (i, t) in app.tabs.iter().enumerate() {
                     let active = i == app.active;
                     let title = t.title();
                     let busy = matches!(t, Tab::Repo(r) if r.is_busy());
-                    let w = 170.0;
-                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 29.0), Sense::click());
+                    let (slot, resp) = ui.allocate_exact_size(Vec2::new(w, STRIP_H), Sense::click());
+                    let rect = egui::Rect::from_min_max(slot.left_top() + Vec2::new(0.0, 5.0), slot.right_bottom());
                     let fill = if active { pal.panel } else if resp.hovered() { pal.panel_alt.gamma_multiply(0.7) } else { pal.header };
-                    ui.painter().rect_filled(rect, CornerRadius { nw: 6, ne: 6, sw: 0, se: 0 }, fill);
+                    ui.painter().rect_filled(rect, CornerRadius { nw: 8, ne: 8, sw: 0, se: 0 }, fill);
                     if active {
-                        ui.painter().line_segment([rect.left_top() + Vec2::new(6.0, 0.5), rect.right_top() + Vec2::new(-6.0, 0.5)], Stroke::new(2.0, pal.accent));
+                        ui.painter().line_segment([rect.left_top() + Vec2::new(8.0, 0.5), rect.right_top() + Vec2::new(-8.0, 0.5)], Stroke::new(2.0, pal.accent));
                     }
                     let icon = match t {
                         Tab::Welcome(_) => widgets::icon::PLUS,
                         Tab::Repo(_) => widgets::icon::FOLDER,
                     };
-                    ui.painter().text(rect.left_center() + Vec2::new(10.0, 0.0), Align2::LEFT_CENTER, icon, FontId::proportional(12.0), pal.text_weak);
-                    let text_rect = egui::Rect::from_min_max(rect.left_top() + Vec2::new(26.0, 0.0), rect.right_bottom() - Vec2::new(24.0, 0.0));
-                    let galley = ui.fonts_mut(|f| f.layout_no_wrap(title.clone(), FontId::proportional(12.5), if active { pal.text } else { pal.text_weak }));
+                    ui.painter().text(rect.left_center() + Vec2::new(12.0, 0.0), Align2::LEFT_CENTER, icon, FontId::proportional(14.0), if active { pal.accent } else { pal.text_weak });
+                    let text_rect = egui::Rect::from_min_max(rect.left_top() + Vec2::new(32.0, 0.0), rect.right_bottom() - Vec2::new(26.0, 0.0));
+                    let font = if active { crate::theme::medium(13.0) } else { FontId::proportional(13.0) };
+                    let galley = ui.fonts_mut(|f| f.layout_no_wrap(title.clone(), font, if active { pal.text } else { pal.text_weak }));
                     ui.painter().with_clip_rect(text_rect).galley(text_rect.left_center() - Vec2::new(0.0, galley.size().y / 2.0), galley, pal.text);
-                    let close_rect = egui::Rect::from_center_size(rect.right_center() - Vec2::new(12.0, 0.0), Vec2::splat(16.0));
+                    let close_rect = egui::Rect::from_center_size(rect.right_center() - Vec2::new(14.0, 0.0), Vec2::splat(18.0));
                     let close_resp = ui.interact(close_rect, ui.scope_id().with(("tabclose", i)), Sense::click());
                     if busy {
-                        egui::Spinner::new().size(11.0).paint_at(ui, close_rect);
+                        egui::Spinner::new().size(12.0).paint_at(ui, close_rect);
                     } else if resp.hovered() || close_resp.hovered() || active {
-                        let c = if close_resp.hovered() { pal.error } else { pal.text_weak };
-                        ui.painter().text(close_rect.center(), Align2::CENTER_CENTER, "\u{e5cd}", FontId::proportional(10.0), c);
+                        if close_resp.hovered() {
+                            ui.painter().circle_filled(close_rect.center(), 9.0, pal.hover.gamma_multiply(3.0));
+                        }
+                        let c = if close_resp.hovered() { pal.text } else { pal.text_weak };
+                        ui.painter().text(close_rect.center(), Align2::CENTER_CENTER, widgets::icon::CROSS, FontId::proportional(13.0), c);
                     }
                     if close_resp.clicked() || resp.middle_clicked() {
                         close = Some(i);
@@ -65,7 +145,7 @@ fn tab_strip(app: &mut FalconApp, ui: &mut Ui, pal: &Palette) {
                         resp.on_hover_text(&r.path);
                     }
                 }
-                if ui.add(egui::Button::new(RichText::new("\u{e145}").size(13.0)).frame(false).min_size(Vec2::new(28.0, 26.0))).on_hover_text("New tab (Ctrl+T)").clicked() {
+                if ui.add(egui::Button::new(RichText::new(widgets::icon::PLUS).size(16.0)).frame(false).min_size(Vec2::new(30.0, 28.0))).on_hover_text("New tab (Ctrl+T)").clicked() {
                     app.actions.push(Action::NewTab);
                 }
                 if let Some(i) = select {
@@ -75,13 +155,40 @@ fn tab_strip(app: &mut FalconApp, ui: &mut Ui, pal: &Palette) {
                     app.actions.push(Action::CloseTab(i));
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.add(egui::Button::new(RichText::new(widgets::icon::SETTINGS).size(15.0)).frame(false)).on_hover_text("Preferences (Ctrl+,)").clicked() {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    let maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));
+                    if CUSTOM_TITLEBAR {
+                        if window_button(ui, 2, pal, maximized).on_hover_text("Close").clicked() {
+                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                        if window_button(ui, 1, pal, maximized).on_hover_text(if maximized { "Restore" } else { "Maximize" }).clicked() {
+                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+                        }
+                        if window_button(ui, 0, pal, maximized).on_hover_text("Minimize").clicked() {
+                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                        }
+                        ui.add_space(8.0);
+                    }
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    if ui.add(egui::Button::new(RichText::new(widgets::icon::SETTINGS).size(17.0)).frame(false)).on_hover_text("Preferences (Ctrl+,)").clicked() {
                         app.actions.push(Action::ShowPrefs);
                     }
-                    if ui.add(egui::Button::new(RichText::new(widgets::icon::COMMAND).size(14.0)).frame(false)).on_hover_text("Command palette (Ctrl+P)").clicked() {
+                    if ui.add(egui::Button::new(RichText::new(widgets::icon::COMMAND).size(16.0)).frame(false)).on_hover_text("Command palette (Ctrl+P)").clicked() {
                         app.actions.push(Action::ShowPalette);
                     }
                     super::update_ui::tab_strip_button(app, ui, pal);
+                    // the remaining empty space drags the window
+                    if CUSTOM_TITLEBAR {
+                        let free = ui.available_rect_before_wrap();
+                        if free.width() > 4.0 {
+                            let drag = ui.interact(free, ui.scope_id().with("titlebar_drag"), Sense::click_and_drag());
+                            if drag.double_clicked() {
+                                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+                            } else if drag.drag_started() {
+                                ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                            }
+                        }
+                    }
                 });
             });
         });

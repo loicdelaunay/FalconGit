@@ -1,7 +1,8 @@
 # 🦅 FalconGit
 
 Client Git de bureau **natif, rapide et autonome**, écrit en Rust, qui reprend l'ergonomie et les
-fonctionnalités de GitKraken — **sans aucune fonction cloud ni IA**. L'application tient dans
+fonctionnalités de GitKraken — **sans aucune fonction cloud ni IA intégrée** (un serveur **MCP** optionnel
+permet en revanche de piloter FalconGit depuis votre propre client : Claude, Cursor, VS Code…). L'application tient dans
 **un seul exécutable** (`FalconGit.exe` sous Windows, ~13 Mo) : pas d'installateur, pas d'Electron,
 pas de runtime, pas de DLL à côté.
 
@@ -20,7 +21,9 @@ pas de runtime, pas de DLL à côté.
 - Surveillance du système de fichiers (rafraîchissement automatique), **auto-fetch** périodique
 
 ### Graphe de commits
-- Graphe coloré par lanes (courbes de Bézier façon GitKraken), avatars, nœuds de merge, nœuds de stash
+- Graphe coloré par lanes façon GitKraken (coudes arrondis, nœuds de merge, de stash et HEAD)
+- **Avatars** des auteurs (Gravatar, ou GitHub pour les adresses `noreply`) dans un anneau à la couleur
+  de la branche, avec cache disque de 7 jours et initiales en repli (désactivable dans Préférences › UI)
 - Colonnes **Branche/Tag · Graphe · Message · Auteur · Date · SHA** redimensionnables / masquables
 - Pastilles de branches (local + distant fusionnés), tags, HEAD détaché, « +N » avec infobulle
 - Ligne **// WIP** avec compteurs de modifications
@@ -47,7 +50,9 @@ déploie toutes ses branches/tags pour pouvoir glisser celle que l'on veut.
   compteur de longueur, **amend**, Ctrl+Entrée pour commiter
 
 ### Diff
-- Modes **Hunk**, **Inline** (fichier complet) et **Split** (côte à côte)
+- Modes **Hunk**, **Inline** (fichier complet) et **Split** (côte à côte), lignes complètes avec défilement horizontal
+- **Coloration syntaxique** (Rust, C/C++/C#/Java/JS/TS/Go/Kotlin/Swift…, Python, shell, Ruby, SQL, HTML/XML, CSS, JSON/YAML/TOML)
+  par-dessus le fond vert / rouge des ajouts / suppressions
 - Surlignage intra-ligne des mots modifiés
 - **Stage / unstage / discard par hunk ou par ligne** (clic dans la gouttière, Maj+clic pour une plage)
 - Historique du fichier (avec suivi des renommages) et **blame**
@@ -104,8 +109,39 @@ dans Intégrations ou un jeton dédié (scope `repo`) saisi dans Préférences �
 En ligne de commande : `falcongit --update-check` / `falcongit --self-update` (jeton via
 `FALCONGIT_GITHUB_TOKEN`).
 
+### Serveur MCP (Model Context Protocol)
+`FalconGit --mcp` démarre un serveur MCP (JSON-RPC sur stdio) : un client comme **Claude Desktop**,
+**Claude Code**, Cursor ou VS Code peut alors lire vos dépôts et exécuter des actions Git avec le moteur et
+les identifiants de FalconGit — et surtout **diagnostiquer puis résoudre** les situations bloquées.
+
+- **Lecture** : `repo_status`, `suggest_actions` (diagnostic + actions proposées), `log`, `show_commit`, `diff`,
+  `list_branches` / `tags` / `stashes` / `remotes`, `read_file`, `blame`, `file_history`, `search_commits`,
+  `reflog`, `get_conflicts` (blocs ours / base / theirs de chaque fichier), `list_repositories`
+- **Écriture** : `stage`, `unstage`, `commit`, `checkout`, `create_branch`, `rename_branch`, `set_upstream`,
+  `merge`, `rebase`, `cherry_pick`, `revert`, `reset`, `stash_save`, `stash_apply`, `create_tag`,
+  **`resolve_conflict`** (ours / theirs / union / contenu fusionné), **`continue_operation`**,
+  **`abort_operation`**, `skip_rebase_commit`
+- **Réseau** : `fetch`, `pull`, `push` · **Destructif** : `discard`, `reset --hard`, push forcé,
+  `delete_branch`, `delete_tag`, `stash_drop`
+- Prompts prêts à l'emploi : *fix_repository*, *resolve_conflicts*, *write_commit_message*
+
+Préférences › **MCP server** règle les permissions (écriture, réseau, destructif — ce dernier désactivé par
+défaut) et fournit la configuration à copier :
+
+```bash
+claude mcp add falcongit -- "C:\Program Files\FalconGit\FalconGit.exe" --mcp
+```
+
+```json
+{ "mcpServers": { "falcongit": { "command": "C:\\Program Files\\FalconGit\\FalconGit.exe", "args": ["--mcp"] } } }
+```
+
+Le dépôt utilisé est, dans l'ordre : l'argument `repo` de l'outil, `--repo <chemin>`, le répertoire courant
+du client, puis l'onglet actif de FalconGit. Options : `--read-only`, `--allow-destructive`.
+
 ### Divers
-Palette de commandes floue (**Ctrl+P** : commandes, branches, fichiers, dépôts récents), **terminal intégré**
+Barre de titre fusionnée avec les onglets (réduire / agrandir / fermer, déplacement et redimensionnement de la
+fenêtre). Palette de commandes floue (**Ctrl+P** : commandes, branches, fichiers, dépôts récents), **terminal intégré**
 (ConPTY sous Windows), thèmes sombre / clair / système, zoom, préférences complètes, raccourcis clavier,
 outils externes (éditeur, diff, merge, terminal), journal d'activité, notifications.
 
@@ -167,6 +203,10 @@ src/
 ├── settings.rs          préférences persistantes (JSON) · secrets.rs (DPAPI / obfuscation)
 ├── theme.rs             palettes sombre / claire, couleurs des lanes
 ├── templates.rs         gabarits .gitignore / licences
+├── mcp.rs               serveur MCP (stdio) : outils git, diagnostic, résolution de conflits
+├── updater.rs           mises à jour depuis les releases GitHub
+├── avatars.rs           avatars Gravatar / GitHub (téléchargement, cache disque, textures)
+├── syntax.rs            coloration syntaxique légère des diffs et du blame
 ├── git/                 couche Git (libgit2)
 │   ├── graph.rs         parcours des commits + layout des lanes O(n)
 │   ├── diff.rs          diffs, patchs partiels (stage/unstage/discard de lignes)

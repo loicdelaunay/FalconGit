@@ -127,10 +127,16 @@ pub fn full_time(ts: i64, offset_min: i32) -> String {
 }
 
 pub fn paint_avatar(painter: &egui::Painter, center: Pos2, radius: f32, name: &str, email: &str) {
+    if let Some(tex) = crate::avatars::get(painter.ctx(), email) {
+        let rect = egui::Rect::from_center_size(center, Vec2::splat(radius * 2.0));
+        let r = radius.round().clamp(0.0, 255.0) as u8;
+        painter.add(egui::epaint::RectShape::filled(rect, CornerRadius::same(r), Color32::WHITE).with_texture(tex.id(), egui::Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0))));
+        return;
+    }
     let color = theme::avatar_color(if email.is_empty() { name } else { email });
     painter.circle_filled(center, radius, color);
     let text = theme::initials(name);
-    painter.text(center, Align2::CENTER_CENTER, text, FontId::proportional(radius * 0.85), Color32::WHITE);
+    painter.text(center, Align2::CENTER_CENTER, text, crate::theme::medium(radius * 0.8), Color32::WHITE);
 }
 
 pub fn avatar(ui: &mut Ui, size: f32, name: &str, email: &str) -> Response {
@@ -180,26 +186,73 @@ pub fn small_icon_button(ui: &mut Ui, icon: &str, tooltip: &str) -> Response {
     ui.add(egui::Button::new(RichText::new(icon).size(12.0)).small().frame(false)).on_hover_text(tooltip)
 }
 
-/// Collapsible section header used in the left panel.
+pub const SIDEBAR_ROW_H: f32 = 26.0;
+pub const SECTION_H: f32 = 32.0;
+
+/// Collapsible section header used in the left panel (GitKraken style):
+/// chevron, icon, upper-case label and a count aligned on the right.
+/// `title` may start with an icon followed by two spaces ("<icon>  LOCAL").
 pub fn section_header(ui: &mut Ui, title: &str, count: usize, collapsed: bool, pal: &Palette) -> Response {
     let w = ui.available_width();
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 24.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, SECTION_H), Sense::click());
     if resp.hovered() {
-        ui.painter().rect_filled(rect, CornerRadius::ZERO, pal.hover);
+        ui.painter().rect_filled(rect.shrink2(Vec2::new(4.0, 1.0)), CornerRadius::same(6), pal.hover);
     }
-    let arrow = if collapsed { "\u{e5cc}" } else { "\u{e5cf}" };
-    ui.painter().text(rect.left_center() + Vec2::new(8.0, 0.0), Align2::LEFT_CENTER, arrow, FontId::proportional(11.0), pal.text_weak);
-    ui.painter().text(
-        rect.left_center() + Vec2::new(22.0, 0.0),
-        Align2::LEFT_CENTER,
-        title,
-        crate::theme::medium(12.5),
-        pal.text,
-    );
+    let (ic, label) = match title.split_once("  ") {
+        Some((i, l)) if i.chars().count() == 1 => (i, l),
+        _ => ("", title),
+    };
+    let cy = rect.center().y;
+    let chevron = if collapsed { icon::CHEVRON } else { icon::EXPAND };
+    ui.painter().text(egui::pos2(rect.left() + 14.0, cy), Align2::CENTER_CENTER, chevron, FontId::proportional(15.0), pal.text_weak);
+    if !ic.is_empty() {
+        ui.painter().text(egui::pos2(rect.left() + 34.0, cy), Align2::CENTER_CENTER, ic, FontId::proportional(16.0), pal.text);
+    }
+    let lx = if ic.is_empty() { rect.left() + 26.0 } else { rect.left() + 48.0 };
+    ui.painter().text(egui::pos2(lx, cy), Align2::LEFT_CENTER, label.to_uppercase(), crate::theme::medium(12.5), pal.text);
     if count > 0 {
-        ui.painter().text(rect.right_center() - Vec2::new(8.0, 0.0), Align2::RIGHT_CENTER, count.to_string(), FontId::proportional(11.5), pal.text_weak);
+        ui.painter().text(rect.right_center() - Vec2::new(14.0, 0.0), Align2::RIGHT_CENTER, count.to_string(), crate::theme::medium(12.0), pal.accent);
     }
     resp
+}
+
+/// Round icon button drawn at `center` (used on hover in headers and rows).
+pub fn hover_icon_button(ui: &mut Ui, center: Pos2, id: egui::Id, ic: &str, tip: &str, pal: &Palette) -> Response {
+    let r = egui::Rect::from_center_size(center, Vec2::splat(22.0));
+    let b = ui.interact(r, id, Sense::click()).on_hover_text(tip);
+    if b.hovered() {
+        ui.painter().circle_filled(r.center(), 11.0, pal.accent.gamma_multiply(0.25));
+    }
+    ui.painter().text(r.center(), Align2::CENTER_CENTER, ic, FontId::proportional(16.0), if b.hovered() { pal.accent } else { pal.text });
+    b.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Segmented control (e.g. Path | Tree). Returns true when the value changed.
+pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str, &str)], pal: &Palette) -> bool {
+    let mut changed = false;
+    egui::Frame::new()
+        .stroke(Stroke::new(1.0, pal.border))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(egui::Margin::same(2))
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            ui.horizontal(|ui| {
+                for (v, ic, label) in options {
+                    let sel = *value == *v;
+                    let text = RichText::new(format!("{ic}  {label}")).size(12.5).color(if sel { pal.text } else { pal.text_weak });
+                    let b = egui::Button::new(text)
+                        .fill(if sel { pal.accent.gamma_multiply(0.28) } else { Color32::TRANSPARENT })
+                        .stroke(Stroke::NONE)
+                        .corner_radius(CornerRadius::same(5))
+                        .min_size(Vec2::new(0.0, 22.0));
+                    if ui.add(b).clicked() && !sel {
+                        *value = *v;
+                        changed = true;
+                    }
+                }
+            });
+        });
+    changed
 }
 
 /// Draws a rounded label ("pill") and returns its rect. Text is truncated to `max_w`.

@@ -129,6 +129,13 @@ pub enum UndoAction {
     Discard { files: Vec<(String, Option<Oid>)> },
 }
 
+pub enum Rewrite {
+    Reword(String),
+    Drop,
+    MoveDown,
+    MoveUp,
+}
+
 #[derive(Clone, Debug)]
 pub enum CheckoutTarget {
     Branch(String),
@@ -223,7 +230,6 @@ pub struct RepoTab {
     pub selection: Selection,
     pub details: HashMap<Oid, CommitDetails>,
     pub details_pending: HashSet<Oid>,
-    pub view_all_files: bool,
     pub all_files: Option<(Oid, Vec<String>)>,
     pub autofetch_failed: bool,
     pub compare_files: Option<(Oid, Oid, Vec<FileChange>)>,
@@ -243,8 +249,8 @@ pub struct RepoTab {
     pub pending_full_refresh: Option<Instant>,
     pub watcher: Option<notify::RecommendedWatcher>,
     pub pull_mode: PullMode,
-    pub file_tree_view: bool,
-    pub stage_tree_view: bool,
+    /// collapsed folders of the file trees ("<list>:<dir>")
+    pub collapsed_dirs: HashSet<String>,
     pub integ: crate::ui::integrations_ui::TabIntegrations,
     pub show_log: bool,
     pub terminal: Option<crate::ui::terminal::Terminal>,
@@ -275,7 +281,6 @@ impl RepoTab {
             selection: Selection::None,
             details: HashMap::new(),
             details_pending: HashSet::new(),
-            view_all_files: false,
             all_files: None,
             autofetch_failed: false,
             compare_files: None,
@@ -304,8 +309,7 @@ impl RepoTab {
             pending_full_refresh: None,
             watcher: None,
             pull_mode: PullMode::Merge,
-            file_tree_view: false,
-            stage_tree_view: false,
+            collapsed_dirs: HashSet::new(),
             integ: Default::default(),
             show_log: false,
             terminal: None,
@@ -1101,6 +1105,79 @@ impl RepoTab {
                     }
                 }
             }
+        });
+    }
+
+    // ---------------------------------------------------------- history rewriting
+
+    /// Commits on the first-parent line of HEAD (rewritable with an in-memory rebase).
+    pub fn head_line(&self) -> HashSet<Oid> {
+        let mut out = HashSet::new();
+        let Some(mut cur) = self.head_oid() else { return out };
+        while let Some(&row) = self.graph.index.get(&cur) {
+            out.insert(cur);
+            match self.graph.commits[row].parents.first() {
+                Some(p) => cur = *p,
+                None => break,
+            }
+        }
+        out
+    }
+
+    /// Rewrites one commit of the current branch (reword, drop, move) without touching the
+    /// working directory unless everything succeeds.
+    pub fn rewrite_commit(&mut self, jobs: &Jobs, settings: &Settings, oid: Oid, kind: Rewrite) {
+        let ident = identity_of(settings, &self.path);
+        let label = match &kind {
+            Rewrite::Reword(_) => "Edit commit message",
+            Rewrite::Drop => "Drop commit",
+            Rewrite::MoveDown => "Move commit down",
+            Rewrite::MoveUp => "Move commit up",
+        };
+        self.op(jobs, label, move |r, _| {
+            use git::history::RebaseAction;
+            let before = r.head()?.target().ok_or_else(|| anyhow!("no HEAD"))?;
+            let c = r.find_commit(oid)?;
+            let parent_of = |o: Oid| -> Result<Oid> {
+                r.find_commit(o)?.parent_id(0).map_err(|_| anyhow!("The first commit of the repository cannot be rewritten this way"))
+            };
+            let (base, mut items) = match &kind {
+                Rewrite::MoveDown => {
+                    let p = parent_of(oid)?;
+                    let base = parent_of(p)?;
+                    (base, git::history::rebase_todo(r, base)?)
+                }
+                _ => {
+                    let base = parent_of(oid)?;
+                    (base, git::history::rebase_todo(r, base)?)
+                }
+            };
+            let idx = items.iter().position(|i| i.oid == oid).ok_or_else(|| anyhow!("Commit is not on the current branch"))?;
+            match kind {
+                Rewrite::Reword(msg) => {
+                    items[idx].action = RebaseAction::Reword;
+                    items[idx].message = msg;
+                }
+                Rewrite::Drop => items[idx].action = RebaseAction::Drop,
+                Rewrite::MoveDown => {
+                    if idx == 0 {
+                        return Err(anyhow!("Nothing below this commit"));
+                    }
+                    items.swap(idx, idx - 1);
+                }
+                Rewrite::MoveUp => {
+                    if idx + 1 >= items.len() {
+                        return Err(anyhow!("This commit is already the newest of the branch"));
+                    }
+                    items.swap(idx, idx + 1);
+                }
+            }
+            let _ = c;
+            let id = ident.as_ref().map(|(a, b)| (a.as_str(), b.as_str()));
+            let new = git::history::run_interactive_rebase(r, base, &items, id)?;
+            let mut d = Done::msg(format!("{label}: done"));
+            d.undo = Some(UndoAction::HeadMove { label: label.to_lowercase(), before, after: new, hard: true });
+            Ok(d)
         });
     }
 

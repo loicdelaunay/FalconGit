@@ -18,6 +18,7 @@ pub enum ConfirmAction {
     DeleteRemoteBranch(String),
     DeleteTagRemote(String, String),
     RemoveWorktree(String),
+    DropCommit(Oid),
 }
 
 pub enum TabDialog {
@@ -36,7 +37,7 @@ pub enum TabDialog {
     GitFlowStart { kind: FlowKind, name: String },
     GitFlowFinish { kind: FlowKind, branch: String, tag_message: String, delete: bool },
     LfsTrack { pattern: String, untrack: bool },
-    Reword { message: String },
+    Reword { oid: Option<Oid>, message: String },
     Confirm { title: String, text: String, action: ConfirmAction },
     Integration(Box<super::integrations_ui::IntegDialog>),
 }
@@ -62,9 +63,11 @@ pub fn show(tab: &mut RepoTab, ctx: &egui::Context, cx: &mut Ctx) {
     let Some(mut dialog) = tab.dialog.take() else { return };
     let mut out = Out::Keep;
     let pal = cx.pal;
+    // dialogs with multi-line text fields validate with Ctrl+Enter only
+    let multiline = matches!(&dialog, TabDialog::Reword { .. } | TabDialog::CreateTag { .. } | TabDialog::GitFlowFinish { .. } | TabDialog::Integration(_));
     let modal = egui::Modal::new(egui::Id::unique(("tab_dialog", tab.id))).show(ctx, |ui| {
         ui.set_width(440.0);
-        let enter = ui.input(|i| i.key_pressed(Key::Enter) && !i.modifiers.shift);
+        let enter = ui.input(|i| i.key_pressed(Key::Enter) && !i.modifiers.shift && (!multiline || i.modifiers.command));
         let ok_cancel = |ui: &mut egui::Ui, ok: &str, enabled: bool| -> Option<bool> {
             ui.add_space(10.0);
             let mut r = None;
@@ -393,11 +396,14 @@ pub fn show(tab: &mut RepoTab, ctx: &egui::Context, cx: &mut Ctx) {
                     out = Out::Close;
                 }
             }
-            TabDialog::Reword { message } => {
+            TabDialog::Reword { oid, message } => {
                 ui.heading("Edit commit message");
                 ui.add(egui::TextEdit::multiline(message).desired_rows(6).desired_width(420.0));
+                let head = tab.head_oid();
                 if let Some(ok) = ok_cancel(ui, "Save", !message.trim().is_empty()) {
-                    if ok {
+                    if ok && oid.is_some() && *oid != head {
+                        tab.rewrite_commit(cx.jobs, cx.settings, oid.unwrap(), crate::tab::Rewrite::Reword(message.clone()));
+                    } else if ok {
                         let m = message.clone();
                         tab.op(cx.jobs, "Reword", move |r, _| {
                             let before = r.head()?.target();
@@ -455,6 +461,7 @@ fn run_confirm(tab: &mut RepoTab, cx: &mut Ctx, action: ConfirmAction) {
         }),
         ConfirmAction::DeleteRemoteBranch(full) => tab.delete_remote_branch(cx.jobs, full, cx.settings),
         ConfirmAction::DeleteTagRemote(name, remote) => tab.delete_tag(cx.jobs, cx.settings, name, Some(remote)),
+        ConfirmAction::DropCommit(oid) => tab.rewrite_commit(cx.jobs, cx.settings, oid, crate::tab::Rewrite::Drop),
         ConfirmAction::RemoveWorktree(n) => tab.op(cx.jobs, "Remove worktree", move |r, _| {
             crate::git::ops::worktree_remove(r, &n)?;
             Ok(Done::msg(format!("Removed worktree {n}")))

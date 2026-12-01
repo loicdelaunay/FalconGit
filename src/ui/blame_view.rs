@@ -77,6 +77,7 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
             if let Some(e) = &b.error {
                 ui.label(RichText::new(e).color(pal.error));
             } else if let Some(lines) = &b.lines {
+                let lang = crate::syntax::lang_for(&b.path);
                 let style = cx.settings.date_style;
                 ui.spacing_mut().item_spacing.y = 0.0;
                 egui::ScrollArea::both().auto_shrink([false, false]).show_rows(ui, 18.0, lines.len(), |ui, range| {
@@ -98,7 +99,14 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
                                 .text(rect.left_center() + Vec2::new(8.0, 0.0), Align2::LEFT_CENTER, info, FontId::proportional(11.5), pal.text_weak);
                         }
                         p.text(Pos2::new(rect.left() + 340.0, rect.center().y), Align2::RIGHT_CENTER, l.line_no.to_string(), FontId::monospace(11.0), pal.text_weak);
-                        p.text(Pos2::new(rect.left() + 350.0, rect.center().y), Align2::LEFT_CENTER, l.content.replace('\t', "    "), FontId::monospace(12.5), pal.text);
+                        let text = l.content.replace('\t', "    ");
+                        let spans = crate::syntax::highlight(&text, lang, pal.dark);
+                        let mut job = egui::text::LayoutJob::default();
+                        for (a, b, c) in spans {
+                            job.append(&text[a..b], 0.0, egui::TextFormat::simple(FontId::monospace(12.5), c));
+                        }
+                        let g = ui.fonts_mut(|f| f.layout_job(job));
+                        ui.painter().galley(Pos2::new(rect.left() + 350.0, rect.center().y - g.size().y / 2.0), g, pal.text);
                         if resp.clicked() && !l.oid.is_zero() {
                             select = Some(l.oid);
                         }
