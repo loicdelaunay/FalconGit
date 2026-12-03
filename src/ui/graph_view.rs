@@ -366,8 +366,9 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
             let color = lane_color(graph.rows[r].lane as usize);
             let lp = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Middle, ui.scope_id().with("ref_overlay_layer")));
             let h = items.len() as f32 * 24.0 + 6.0;
-            // as wide as the widest label (not the whole column)
-            let max_w = cell.width() - 14.0;
+            // as wide as the widest label: it may overflow the column (over the graph)
+            // so that long branch names are shown in full
+            let max_w = (ui.clip_rect().right() - cell.left() - 24.0).max(cell.width() - 14.0);
             let widest = items
                 .iter()
                 .map(|it| ui.fonts_mut(|f| f.layout_no_wrap(format!("{} {}", it.icons, it.name), FontId::proportional(12.0), Color32::WHITE).size().x) + 12.0)

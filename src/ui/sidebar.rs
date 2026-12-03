@@ -64,8 +64,20 @@ fn row_ex(ui: &mut Ui, depth: usize, chevron: Option<bool>, icon_s: &str, icon_c
     let font = if bold { crate::theme::medium(13.5) } else { FontId::proportional(13.5) };
     let galley = ui.fonts_mut(|f| f.layout_no_wrap(text.to_string(), font, color));
     let over = galley.size().x > text_rect.width();
-    ui.painter().with_clip_rect(text_rect).galley(egui::pos2(text_rect.left(), cy - galley.size().y / 2.0), galley, color);
-    let resp = if over { resp.on_hover_text(text) } else { resp };
+    let gsize = galley.size();
+    if over && resp.hovered() {
+        // GitKraken-like: the full name expands over the panel edge while hovered
+        let lp = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, ui.scope_id().with("row_expand")));
+        let full = egui::Rect::from_min_max(egui::pos2(bg.left(), bg.top()), egui::pos2(text_rect.left() + gsize.x + 10.0, bg.bottom()));
+        lp.rect_filled(full.translate(Vec2::new(0.0, 2.0)).expand(1.0), CornerRadius::same(6), egui::Color32::from_black_alpha(80));
+        lp.rect_filled(full, CornerRadius::same(5), pal.panel);
+        lp.rect_filled(full, CornerRadius::same(5), if selected { pal.selection } else { pal.hover });
+        lp.rect_stroke(full, CornerRadius::same(5), egui::Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
+        lp.text(egui::pos2(ic_x, cy), Align2::CENTER_CENTER, icon_s, FontId::proportional(15.0), icon_color.unwrap_or(pal.text_weak));
+        lp.galley(egui::pos2(text_rect.left(), cy - gsize.y / 2.0), galley, color);
+    } else {
+        ui.painter().with_clip_rect(text_rect).galley(egui::pos2(text_rect.left(), cy - gsize.y / 2.0), galley, color);
+    }
     RowOut { clicked: resp.clicked(), double: resp.double_clicked(), resp }
 }
 
