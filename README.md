@@ -51,6 +51,7 @@ déploie toutes ses branches/tags pour pouvoir glisser celle que l'on veut.
 
 ### Diff
 - Modes **Hunk**, **Inline** (fichier complet) et **Split** (côte à côte), lignes complètes avec défilement horizontal
+- Vue **Split** : deux moitiés de même largeur, chacune avec sa propre barre de défilement horizontal (numéros de ligne fixes) ; défilement des deux côtés lié par défaut, désactivable avec le bouton 🔗 de l'en-tête
 - **Coloration syntaxique** (Rust, C/C++/C#/Java/JS/TS/Go/Kotlin/Swift…, Python, shell, Ruby, SQL, HTML/XML, CSS, JSON/YAML/TOML)
   par-dessus le fond vert / rouge des ajouts / suppressions
 - Surlignage intra-ligne des mots modifiés

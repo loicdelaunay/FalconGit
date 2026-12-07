@@ -39,6 +39,7 @@ enum Act {
     ToggleWs,
     ToggleWsOff,
     FileModeOff,
+    ToggleSplitLink,
 }
 
 pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
@@ -74,6 +75,18 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
                 let mut mode = d.mode;
                 if widgets::segmented(ui, &mut mode, &[(DiffMode::Hunk, icon::LOG, "Hunk"), (DiffMode::Inline, icon::FILE, "Inline"), (DiffMode::Split, icon::TUNE, "Split")], &pal) {
                     act = Some(Act::Mode(mode));
+                }
+                if d.mode == DiffMode::Split {
+                    let linked = cx.settings.split_scroll_linked;
+                    let tip = if linked {
+                        "Horizontal scrolling is linked: both sides scroll together (click to scroll each side on its own)"
+                    } else {
+                        "Each side scrolls horizontally on its own (click to link both sides)"
+                    };
+                    let color = if linked { pal.accent } else { pal.text_weak };
+                    if ui.add(egui::Button::selectable(linked, RichText::new(icon::LINK).color(color))).on_hover_text(tip).clicked() {
+                        act = Some(Act::ToggleSplitLink);
+                    }
                 }
                 if ui.button(format!("{} Blame", icon::BLAME)).clicked() {
                     act = Some(Act::Blame);
@@ -153,7 +166,7 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
             let can_lines = wip && !f.lossy && !f.ws_ignored;
             let tab_size = cx.settings.tab_size;
             match d.mode {
-                DiffMode::Split => split_view(ui, d, &pal, tab_size, can_lines, &mut act),
+                DiffMode::Split => split_view(ui, d, &pal, tab_size, can_lines, cx.settings.split_scroll_linked, &mut act),
                 _ => unified_view(ui, d, &pal, tab_size, can_lines, &mut act),
             }
         }
@@ -185,6 +198,14 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
             }
             // the setting was already flipped by whoever raised the action
             Act::ToggleWs => tab.load_diff(cx.settings, cx.jobs),
+            Act::ToggleSplitLink => {
+                cx.settings.split_scroll_linked = !cx.settings.split_scroll_linked;
+                if let CenterView::Diff(d) = &mut tab.view {
+                    // re-linking: both sides continue from the furthest position
+                    let x = d.split_x[0].max(d.split_x[1]);
+                    d.split_x = [x; 2];
+                }
+            }
             Act::ToggleWsOff => {
                 cx.settings.ignore_whitespace = false;
                 tab.load_diff(cx.settings, cx.jobs);
@@ -469,6 +490,24 @@ fn max_columns(f: &FileDiff, tab: usize) -> usize {
         .unwrap_or(0)
 }
 
+/// Widest line of the old (0: context + deletions) and new (1: context + additions) side.
+fn side_columns(f: &FileDiff, tab: usize) -> [usize; 2] {
+    let mut out = [0usize; 2];
+    for l in f.hunks.iter().flat_map(|h| h.lines.iter()) {
+        let n = l.content.chars().count() + l.content.matches('\t').count() * tab.saturating_sub(1);
+        match l.kind {
+            LineKind::Del => out[0] = out[0].max(n),
+            LineKind::Add => out[1] = out[1].max(n),
+            LineKind::Context => {
+                out[0] = out[0].max(n);
+                out[1] = out[1].max(n);
+            }
+            LineKind::NoNewline => {}
+        }
+    }
+    out
+}
+
 /// For each line index of a hunk, the index of its paired line (del <-> add) when runs are adjacent.
 fn pairs(h: &crate::git::Hunk) -> Vec<Option<usize>> {
     let mut out = vec![None; h.lines.len()];
@@ -628,7 +667,7 @@ fn unified_view(ui: &mut Ui, d: &mut DiffState, pal: &Palette, tab_size: usize, 
     }
 }
 
-fn split_view(ui: &mut Ui, d: &mut DiffState, pal: &Palette, tab_size: usize, can_lines: bool, act: &mut Option<Act>) {
+fn split_view(ui: &mut Ui, d: &mut DiffState, pal: &Palette, tab_size: usize, can_lines: bool, linked: bool, act: &mut Option<Act>) {
     let f: &FileDiff = d.file.as_ref().unwrap();
     let mut rows: Vec<SRow> = Vec::new();
     for (hi, h) in f.hunks.iter().enumerate() {
@@ -669,11 +708,46 @@ fn split_view(ui: &mut Ui, d: &mut DiffState, pal: &Palette, tab_size: usize, ca
     let mut click: Option<(usize, usize)> = None;
     let lang = crate::syntax::lang_for(&d.path);
     let cw = ui.fonts_mut(|fo| fo.glyph_width(&FontId::monospace(12.5), 'M'));
-    let side_w = 48.0 + max_columns(f, tab_size) as f32 * cw + 24.0;
+    let cols = side_columns(f, tab_size);
+
+    // Both halves always get exactly half of the width; each one scrolls horizontally on its own
+    // (the line numbers stay put), optionally linked so that both sides move together.
+    const TEXT_X: f32 = 48.0; // text start inside a half
+    const NUM_W: f32 = 44.0; // line-number gutter
+    const BAR_H: f32 = 12.0;
+    let full = ui.available_rect_before_wrap();
+    let text_w = |half: f32| (half - 2.0 - TEXT_X).max(10.0);
+    // + room for the end-of-line pill
+    let max_off = |half: f32| -> [f32; 2] { [0, 1].map(|s| (cols[s] as f32 * cw + 48.0 - text_w(half)).max(0.0)) };
+    let est = max_off((full.width() / 2.0).floor());
+    let need_bar = est[0] > 0.0 || est[1] > 0.0;
+
+    // horizontal wheel / shift+wheel / trackpad over one side
+    let dx = ui.input(|i| i.smooth_scroll_delta().x);
+    if dx != 0.0 {
+        if let Some(p) = ui.input(|i| i.pointer.hover_pos()).filter(|p| full.contains(*p) && ui.clip_rect().contains(*p)) {
+            let side = usize::from(p.x >= full.center().x);
+            let cap = if linked { est[0].max(est[1]) } else { est[side] };
+            let to = d.split_x[side].min(cap) - dx;
+            split_scroll(&mut d.split_x, side, to, est, linked);
+            ui.input_mut(|i| i.smooth_scroll_delta.x = 0.0);
+        }
+    }
+    let f: &FileDiff = d.file.as_ref().unwrap();
+    let offsets = |half: f32, x: [f32; 2]| {
+        let m = max_off(half);
+        [x[0].clamp(0.0, m[0]), x[1].clamp(0.0, m[1])]
+    };
+
     ui.spacing_mut().item_spacing.y = 0.0;
-    egui::ScrollArea::both().id_salt("diff_split").auto_shrink([false, false]).show_rows(ui, LINE_H, rows.len(), |ui, range| {
+    let body_h = if need_bar { (full.height() - BAR_H).max(LINE_H) } else { full.height() };
+    let split_x = d.split_x;
+    let mut half_used = (full.width() / 2.0).floor();
+    let out = egui::ScrollArea::vertical().id_salt("diff_split").auto_shrink([false, false]).max_height(body_h).show_rows(ui, LINE_H, rows.len(), |ui, range| {
         ui.spacing_mut().item_spacing.y = 0.0;
-        let half = (ui.available_width() / 2.0).max(side_w);
+        let half = (ui.available_width() / 2.0).floor();
+        half_used = half;
+        let off = offsets(half, split_x);
         let w = half * 2.0;
         for i in range {
             let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, LINE_H), Sense::click());
@@ -714,17 +788,23 @@ fn split_view(ui: &mut Ui, d: &mut DiffState, pal: &Palette, tab_size: usize, ca
                             }
                             None => (expand_tabs(&line.content, tab_size), vec![], None),
                         };
+                        // the text scrolls under a fixed line-number gutter
+                        let text_rect = Rect::from_min_max(Pos2::new(r.left() + NUM_W, r.top()), r.max);
+                        let tp = ui.painter().with_clip_rect(text_rect.intersect(ui.clip_rect()));
                         let job = line_job(&text, lang, pal.dark, &rg, strong);
                         let galley = ui.fonts_mut(|fo| fo.layout_job(job));
-                        let gpos = Pos2::new(r.left() + 48.0, r.center().y - galley.size().y / 2.0);
+                        let gpos = Pos2::new(r.left() + TEXT_X - off[side], r.center().y - galley.size().y / 2.0);
                         let end = Pos2::new(gpos.x + galley.size().x, r.center().y);
-                        p.galley(gpos, galley, fg);
+                        tp.galley(gpos, galley, fg);
                         if let Some(e) = eol {
-                            eol_pill(&p, end, e, strong, pal);
+                            eol_pill(&tp, end, e, strong, pal);
+                        }
+                        if off[side] > 0.0 {
+                            p.line_segment([Pos2::new(r.left() + NUM_W, r.top()), Pos2::new(r.left() + NUM_W, r.bottom())], egui::Stroke::new(1.0, pal.border));
                         }
                         if can_lines && resp.clicked() {
                             if let Some(pp) = resp.interact_pointer_pos() {
-                                if r.contains(pp) && pp.x < r.left() + 44.0 && line.kind != LineKind::Context {
+                                if r.contains(pp) && pp.x < r.left() + NUM_W && line.kind != LineKind::Context {
                                     click = Some((h, l));
                                 }
                             }
@@ -735,8 +815,69 @@ fn split_view(ui: &mut Ui, d: &mut DiffState, pal: &Palette, tab_size: usize, ca
             }
         }
     });
+
+    // ---------------------------------------------------- horizontal scrollbars (one per side)
+    if need_bar {
+        let half = half_used;
+        let m = max_off(half);
+        let off = offsets(half, d.split_x);
+        let (strip, _) = ui.allocate_exact_size(Vec2::new(full.width(), BAR_H), Sense::hover());
+        let left = out.inner_rect.left();
+        let painter = ui.painter();
+        painter.line_segment([Pos2::new(left + half - 1.0, strip.top()), Pos2::new(left + half - 1.0, strip.bottom())], egui::Stroke::new(1.0, pal.border));
+        for side in 0..2 {
+            if m[side] <= 0.0 {
+                continue;
+            }
+            let x0 = left + side as f32 * half;
+            let track = Rect::from_min_max(Pos2::new(x0 + NUM_W, strip.top() + 3.0), Pos2::new(x0 + half - 6.0, strip.bottom() - 3.0));
+            if track.width() < 20.0 {
+                continue;
+            }
+            let view = text_w(half);
+            let thumb_w = (track.width() * view / (view + m[side])).clamp(24.0_f32.min(track.width()), track.width());
+            let room = (track.width() - thumb_w).max(1.0);
+            let thumb = Rect::from_min_size(Pos2::new(track.left() + room * off[side] / m[side], track.top()), Vec2::new(thumb_w, track.height()));
+            let resp = ui.interact(track.expand2(Vec2::new(0.0, 3.0)), ui.scope_id().with(("split_hbar", side)), Sense::click_and_drag());
+            let mut target = None;
+            if resp.dragged() {
+                if let Some(p) = resp.interact_pointer_pos() {
+                    let grab = ui.ctx().memory_mut(|mem| {
+                        let id = ui.scope_id().with(("split_hbar_grab", side));
+                        if resp.drag_started() {
+                            let g = if thumb.x_range().contains(p.x) { p.x - thumb.left() } else { thumb_w / 2.0 };
+                            mem.data.insert_temp(id, g);
+                        }
+                        mem.data.get_temp::<f32>(id).unwrap_or(thumb_w / 2.0)
+                    });
+                    target = Some(((p.x - grab - track.left()) / room).clamp(0.0, 1.0) * m[side]);
+                }
+            } else if resp.clicked() {
+                if let Some(p) = resp.interact_pointer_pos() {
+                    target = Some(((p.x - thumb_w / 2.0 - track.left()) / room).clamp(0.0, 1.0) * m[side]);
+                }
+            }
+            if let Some(t) = target {
+                split_scroll(&mut d.split_x, side, t, m, linked);
+            }
+            let painter = ui.painter();
+            painter.rect_filled(track, CornerRadius::same(4), pal.panel_alt.gamma_multiply(0.6));
+            let strong = resp.hovered() || resp.dragged();
+            let c = if strong { pal.text_weak } else { pal.text_weak.gamma_multiply(0.55) };
+            painter.rect_filled(thumb, CornerRadius::same(4), c);
+        }
+    }
     if let Some((h, l)) = click {
         gutter_click(d, h, l, shift);
     }
-    let _ = widgets::icon::DOT;
+}
+
+/// Scroll one side of the split view to `x`; when linked, the other side follows.
+fn split_scroll(x: &mut [f32; 2], side: usize, to: f32, max: [f32; 2], linked: bool) {
+    if linked {
+        let v = to.clamp(0.0, max[0].max(max[1]));
+        *x = [v; 2];
+    } else {
+        x[side] = to.clamp(0.0, max[side]);
+    }
 }

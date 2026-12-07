@@ -39,6 +39,8 @@ pub struct DiffState {
     pub anchor: Option<(usize, usize)>,
     /// for staging context: is this file in the staged list?
     pub staged: bool,
+    /// split view: horizontal scroll offset of the old (0) and new (1) side
+    pub split_x: [f32; 2],
 }
 
 pub struct BlameState {
@@ -588,6 +590,7 @@ impl RepoTab {
             selected: HashSet::new(),
             anchor: None,
             staged,
+            split_x: [0.0; 2],
         }));
         self.load_diff(settings, jobs);
     }

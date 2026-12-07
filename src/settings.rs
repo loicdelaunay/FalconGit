@@ -355,6 +355,8 @@ pub struct Settings {
     pub file_tree_view: bool,
     /// hide whitespace / line-ending / mode-only changes (file lists) and ignore whitespace in diffs
     pub ignore_whitespace: bool,
+    /// split diff: scrolling one side horizontally scrolls the other one too
+    pub split_scroll_linked: bool,
     pub render: RenderSettings,
     pub view_all_files: bool,
     pub detail_open: bool,
@@ -424,6 +426,7 @@ impl Default for Settings {
             sidebar_collapsed: false,
             file_tree_view: true,
             ignore_whitespace: false,
+            split_scroll_linked: true,
             render: RenderSettings::default(),
             view_all_files: false,
             detail_open: true,
