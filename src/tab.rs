@@ -603,8 +603,9 @@ impl RepoTab {
         let file = d.path.clone();
         let old = d.old_path.clone();
         let ctx = if d.full_file { 1_000_000 } else { settings.diff_context };
+        let ignore_ws = settings.ignore_whitespace;
         jobs.spawn(tab, move |_| {
-            let res = git::repo::open(&path).and_then(|r| git::diff::file_diff(&r, &src, &file, old.as_deref(), ctx));
+            let res = git::repo::open(&path).and_then(|r| git::diff::file_diff(&r, &src, &file, old.as_deref(), ctx, ignore_ws));
             Box::new(move |app: &mut FalconApp| {
                 if let Some(t) = app.tab_mut(tab) {
                     if let CenterView::Diff(d) = &mut t.view {

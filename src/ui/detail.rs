@@ -42,16 +42,23 @@ fn file_row(ui: &mut Ui, f: &FileChange, selected: bool, cx: &Ctx, tree_depth: O
     let mut btn_clicked = false;
     let btn_w = if hover_btn.is_some() { 92.0 } else { 0.0 };
     let stats_w = if f.additions + f.deletions > 0 { 70.0 } else { 0.0 };
-    let avail = (child.available_width() - btn_w - stats_w).max(40.0);
+    let badge_w = if f.noise.is_some() { 44.0 } else { 0.0 };
+    let avail = (child.available_width() - btn_w - stats_w - badge_w).max(40.0);
     let (lrect, _) = child.allocate_exact_size(Vec2::new(avail, 20.0), Sense::hover());
     let mut job = egui::text::LayoutJob::default();
-    let name_color = if f.kind == ChangeKind::Unchanged { pal.text_weak } else { pal.text };
+    let name_color = if f.kind == ChangeKind::Unchanged || f.noise.is_some() { pal.text_weak } else { pal.text };
     job.append(name, 0.0, egui::TextFormat::simple(FontId::proportional(13.5), name_color));
     if tree_depth.is_none() && !dir.is_empty() {
         job.append(&format!("  {dir}"), 0.0, egui::TextFormat::simple(FontId::proportional(11.5), pal.text_weak));
     }
     let galley = child.fonts_mut(|f| f.layout_job(job));
     child.painter().with_clip_rect(lrect).galley(egui::pos2(lrect.left() + 2.0, lrect.center().y - galley.size().y / 2.0), galley, pal.text);
+    if let Some(n) = f.noise {
+        let (br, _) = child.allocate_exact_size(Vec2::new(badge_w - 4.0, 16.0), Sense::hover());
+        child.painter().rect_filled(br, CornerRadius::same(4), pal.panel_alt);
+        child.painter().rect_stroke(br, CornerRadius::same(4), egui::Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
+        child.painter().text(br.center(), Align2::CENTER_CENTER, n.badge(), FontId::proportional(10.0), pal.text_weak);
+    }
     if stats_w > 0.0 {
         child.label(RichText::new(format!("+{}", f.additions)).size(11.0).color(pal.success));
         child.label(RichText::new(format!("-{}", f.deletions)).size(11.0).color(pal.error));
@@ -65,10 +72,14 @@ fn file_row(ui: &mut Ui, f: &FileChange, selected: bool, cx: &Ctx, tree_depth: O
             });
         }
     }
-    let resp = resp.on_hover_text(match &f.old_path {
+    let mut tip = match &f.old_path {
         Some(o) => format!("{o} → {}", f.path),
         None => f.path.clone(),
-    });
+    };
+    if let Some(n) = f.noise {
+        tip.push_str(&format!("\nNo real change: {}", n.label()));
+    }
+    let resp = resp.on_hover_text(tip);
     (resp, btn_clicked)
 }
 
@@ -281,7 +292,9 @@ fn set_all_dirs(tab: &mut RepoTab, files: &[FileChange], list: &str, collapse: b
 /// Header with change counts, Path | Tree switch and (optionally) "View all files".
 fn files_toolbar(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx, files: &[FileChange], list: &str, view_all: bool) {
     let pal = cx.pal;
-    let count = |k: &[ChangeKind]| files.iter().filter(|f| k.contains(&f.kind)).count();
+    let hide = cx.settings.ignore_whitespace;
+    let n_noise = files.iter().filter(|f| f.noise.is_some()).count();
+    let count = |k: &[ChangeKind]| files.iter().filter(|f| !(hide && f.noise.is_some()) && k.contains(&f.kind)).count();
     let modified = count(&[ChangeKind::Modified, ChangeKind::Renamed, ChangeKind::Typechange, ChangeKind::Conflicted]);
     let added = count(&[ChangeKind::Added, ChangeKind::Untracked, ChangeKind::Copied]);
     let deleted = count(&[ChangeKind::Deleted]);
@@ -296,6 +309,11 @@ fn files_toolbar(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx, files: &[FileChan
             if deleted > 0 {
                 ui.label(RichText::new(format!("{} {deleted} deleted", icon::MINUS)).color(pal.error).size(12.0));
             }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ignore_ws_toggle(ui, cx, n_noise, false) {
+                    tab.needs_diff_reload = true;
+                }
+            });
         });
         ui.add_space(2.0);
         ui.horizontal(|ui| {
@@ -321,7 +339,108 @@ fn files_toolbar(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx, files: &[FileChan
     });
 }
 
+/// "Ignore whitespace" switch shared by the file lists and the diff view. Returns true when toggled.
+pub fn ignore_ws_toggle(ui: &mut Ui, cx: &mut Ctx, n_noise: usize, compact: bool) -> bool {
+    let pal = cx.pal;
+    let on = cx.settings.ignore_whitespace;
+    let ic = if on { icon::EYE_OFF } else { icon::EYE };
+    let mut label = if compact { ic.to_string() } else { format!("{ic} Ignore whitespace") };
+    if n_noise > 0 {
+        label.push_str(&format!(" · {n_noise}"));
+    }
+    let (fill, stroke, color) = if on { (pal.accent.gamma_multiply(0.25), pal.accent.gamma_multiply(0.8), pal.text) } else { (pal.panel_alt, pal.border, pal.text_weak) };
+    let tip = format!(
+        "{}\n\nHides the files whose only changes are whitespace, line endings (CRLF / LF) or the file mode, and ignores whitespace in diffs.{}",
+        if on { "Whitespace is ignored (click to show everything)" } else { "Click to ignore whitespace" },
+        if n_noise > 0 { format!("\n{n_noise} file(s) here only change whitespace / line endings / mode.") } else { String::new() }
+    );
+    let r = ui.add(egui::Button::new(RichText::new(label).size(11.5).color(color)).fill(fill).stroke(egui::Stroke::new(1.0, stroke)).corner_radius(CornerRadius::same(5))).on_hover_text(tip);
+    if r.clicked() {
+        cx.settings.ignore_whitespace = !on;
+        return true;
+    }
+    false
+}
+
+/// Splits `files` into (shown, hidden) according to the "Ignore whitespace" switch.
+fn split_noise(files: &[FileChange], hide: bool) -> (Vec<FileChange>, Vec<FileChange>) {
+    if !hide {
+        return (files.to_vec(), Vec::new());
+    }
+    files.iter().cloned().partition(|f| f.noise.is_none())
+}
+
+/// Row summarising the files hidden by "Ignore whitespace". `staged`: Some for WIP lists.
+fn hidden_row(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx, hidden: &[FileChange], staged: Option<bool>) {
+    if hidden.is_empty() {
+        return;
+    }
+    let pal = cx.pal;
+    let w = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 26.0), Sense::click());
+    if resp.hovered() {
+        ui.painter().rect_filled(rect.shrink2(Vec2::new(4.0, 1.0)), CornerRadius::same(5), pal.hover);
+    }
+    let eol = hidden.iter().filter(|f| f.noise.is_some_and(|n| n.eol)).count();
+    let mode = hidden.iter().filter(|f| f.noise.is_some_and(|n| n.mode)).count();
+    let mut what = Vec::new();
+    if eol > 0 {
+        what.push(format!("{eol} line endings"));
+    }
+    if mode > 0 {
+        what.push(format!("{mode} mode"));
+    }
+    let text = format!("{}  {} file(s) hidden — whitespace / line endings / mode only", icon::EYE_OFF, hidden.len());
+    ui.painter().with_clip_rect(rect.shrink2(Vec2::new(8.0, 0.0))).text(rect.left_center() + Vec2::new(14.0, 0.0), Align2::LEFT_CENTER, text, FontId::proportional(12.0), pal.text_weak);
+    let detail = if what.is_empty() { String::new() } else { format!(" ({})", what.join(", ")) };
+    let resp = resp
+        .on_hover_text(format!("{} file(s) only change whitespace, line endings or the file mode{detail}.\nClick to show them (turns off \"Ignore whitespace\"). Right-click for actions.", hidden.len()))
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    if resp.clicked() {
+        cx.settings.ignore_whitespace = false;
+        tab.needs_diff_reload = true;
+    }
+    let files = hidden.to_vec();
+    resp.context_menu(|ui| {
+        if ui.button(format!("{} Show them", icon::EYE)).clicked() {
+            cx.settings.ignore_whitespace = false;
+            tab.needs_diff_reload = true;
+            ui.close();
+        }
+        let paths: Vec<String> = files.iter().map(|f| f.path.clone()).collect();
+        match staged {
+            Some(false) => {
+                if ui.button(format!("Stage these {} file(s)", files.len())).clicked() {
+                    tab.stage_files(cx.jobs, paths.clone());
+                    ui.close();
+                }
+                if ui.button(format!("{} Discard these {} file(s)…", icon::TRASH, files.len())).on_hover_text("Restore them from the index (drops the whitespace / line-ending / mode changes)").clicked() {
+                    tab.dialog = Some(TabDialog::Confirm {
+                        title: "Discard whitespace-only changes".into(),
+                        text: format!("Discard the whitespace / line-ending / mode changes of {} file(s)?", files.len()),
+                        action: ConfirmAction::Discard(files.clone()),
+                    });
+                    ui.close();
+                }
+            }
+            Some(true) => {
+                if ui.button(format!("Unstage these {} file(s)", files.len())).clicked() {
+                    tab.unstage_files(cx.jobs, paths.clone());
+                    ui.close();
+                }
+            }
+            None => {}
+        }
+        if ui.button(format!("{} Copy their paths", icon::COPY)).clicked() {
+            ui.ctx().copy_text(paths.join("\n"));
+            ui.close();
+        }
+    });
+}
+
 fn file_list(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx, files: &[FileChange], src: DiffSource, at: Option<Oid>) {
+    let (files, hidden) = split_noise(files, cx.settings.ignore_whitespace);
+    let files = &files[..];
     let list = if at.is_some() { "c" } else { "r" };
     let open_file = |tab: &mut RepoTab, cx: &mut Ctx, f: &FileChange| {
         if f.kind == ChangeKind::Unchanged {
@@ -360,6 +479,7 @@ fn file_list(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx, files: &[FileChange],
             resp.context_menu(|ui| file_context_menu(tab, ui, cx, &f2, at, None));
         }
     }
+    hidden_row(tab, ui, cx, &hidden, None);
 }
 
 fn commit(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx, oid: Oid) {
@@ -444,7 +564,7 @@ fn commit(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx, oid: Oid) {
                     let extra: Vec<FileChange> = all
                         .iter()
                         .filter(|p| !changed.contains(p.as_str()))
-                        .map(|p| FileChange { path: p.clone(), old_path: None, kind: ChangeKind::Unchanged, additions: 0, deletions: 0 })
+                        .map(|p| FileChange::new(p.clone(), None, ChangeKind::Unchanged))
                         .collect();
                     files.extend(extra);
                 }
@@ -552,21 +672,34 @@ fn wip(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
                 ui.add_space(6.0);
             }
             // unstaged
+            let hide = cx.settings.ignore_whitespace;
+            let (files, hidden) = split_noise(&tab.status.unstaged, hide);
             let mut stage_all = false;
-            list_header(ui, &format!("Unstaged Files ({n_unstaged})"), Some(("Stage all changes", &mut stage_all)), &pal);
+            let title = if hidden.is_empty() { format!("Unstaged Files ({n_unstaged})") } else { format!("Unstaged Files ({} · {} hidden)", files.len(), hidden.len()) };
+            list_header(ui, &title, Some((if hidden.is_empty() { "Stage all changes" } else { "Stage visible files" }, &mut stage_all)), &pal);
             if stage_all {
-                tab.stage_all(cx.jobs);
+                if hidden.is_empty() {
+                    tab.stage_all(cx.jobs);
+                } else {
+                    tab.stage_files(cx.jobs, files.iter().map(|f| f.path.clone()).collect());
+                }
             }
-            let files = tab.status.unstaged.clone();
             staged_list(tab, ui, cx, &files, false);
+            hidden_row(tab, ui, cx, &hidden, Some(false));
             ui.add_space(8.0);
+            let (files, hidden) = split_noise(&tab.status.staged, hide);
             let mut unstage_all = false;
-            list_header(ui, &format!("Staged Files ({n_staged})"), Some(("Unstage all changes", &mut unstage_all)), &pal);
+            let title = if hidden.is_empty() { format!("Staged Files ({n_staged})") } else { format!("Staged Files ({} · {} hidden)", files.len(), hidden.len()) };
+            list_header(ui, &title, Some((if hidden.is_empty() { "Unstage all changes" } else { "Unstage visible files" }, &mut unstage_all)), &pal);
             if unstage_all {
-                tab.unstage_all(cx.jobs);
+                if hidden.is_empty() {
+                    tab.unstage_all(cx.jobs);
+                } else {
+                    tab.unstage_files(cx.jobs, files.iter().map(|f| f.path.clone()).collect());
+                }
             }
-            let files = tab.status.staged.clone();
             staged_list(tab, ui, cx, &files, true);
+            hidden_row(tab, ui, cx, &hidden, Some(true));
         });
     }
 }

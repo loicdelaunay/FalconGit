@@ -226,6 +226,57 @@ pub struct FileChange {
     pub kind: ChangeKind,
     pub additions: usize,
     pub deletions: usize,
+    /// Set when the change only touches the file mode, line endings or whitespace
+    /// (the content is the same once whitespace is ignored).
+    pub noise: Option<Noise>,
+}
+
+impl FileChange {
+    pub fn new(path: String, old_path: Option<String>, kind: ChangeKind) -> Self {
+        FileChange { path, old_path, kind, additions: 0, deletions: 0, noise: None }
+    }
+}
+
+/// What a "no real change" modification touches.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Noise {
+    /// file mode changed (e.g. executable bit)
+    pub mode: bool,
+    /// line endings (CRLF / LF) or the newline at end of file changed
+    pub eol: bool,
+    /// other whitespace (indentation, trailing spaces, tabs) changed
+    pub whitespace: bool,
+}
+
+impl Noise {
+    /// Human description, e.g. "line endings + mode".
+    pub fn label(&self) -> String {
+        let mut parts = Vec::new();
+        if self.eol {
+            parts.push("line endings");
+        }
+        if self.whitespace {
+            parts.push("whitespace");
+        }
+        if self.mode {
+            parts.push("file mode");
+        }
+        if parts.is_empty() {
+            "no content change".into()
+        } else {
+            format!("{} only", parts.join(" + "))
+        }
+    }
+    /// Short badge text.
+    pub fn badge(&self) -> &'static str {
+        match (self.eol, self.whitespace, self.mode) {
+            (true, false, false) => "EOL",
+            (false, true, false) => "WS",
+            (false, false, true) => "MODE",
+            (false, false, false) => "SAME",
+            _ => "WS",
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -285,6 +336,16 @@ pub struct FileDiff {
     /// content was not valid UTF-8 (line staging disabled)
     pub lossy: bool,
     pub submodule: bool,
+    /// file modes (octal, e.g. 0o100644) when they differ
+    pub mode_change: Option<(u32, u32)>,
+    /// set when the change is whitespace / line-ending / mode only
+    pub noise: Option<Noise>,
+    /// changed lines whose line ending went CRLF -> LF, and LF -> CRLF
+    pub eol_changes: (usize, usize),
+    /// hunks were computed ignoring whitespace (line staging is not possible)
+    pub ws_ignored: bool,
+    /// some changed lines differ only by whitespace / line endings
+    pub has_ws_changes: bool,
 }
 
 #[derive(Clone, Debug)]

@@ -23,13 +23,7 @@ pub fn load_status(repo: &Repository) -> Result<WorkStatus> {
             continue;
         }
         if s.contains(Status::CONFLICTED) {
-            st.conflicted.push(FileChange {
-                path: e.path().unwrap_or_default().to_string(),
-                old_path: None,
-                kind: ChangeKind::Conflicted,
-                additions: 0,
-                deletions: 0,
-            });
+            st.conflicted.push(FileChange::new(e.path().unwrap_or_default().to_string(), None, ChangeKind::Conflicted));
             continue;
         }
         // index (staged)
@@ -56,7 +50,7 @@ pub fn load_status(repo: &Repository) -> Result<WorkStatus> {
                 }
                 None => (e.path().unwrap_or_default().to_string(), None),
             };
-            st.staged.push(FileChange { path, old_path, kind, additions: 0, deletions: 0 });
+            st.staged.push(FileChange::new(path, old_path, kind));
         }
         if s.intersects(
             Status::WT_NEW | Status::WT_MODIFIED | Status::WT_DELETED | Status::WT_RENAMED | Status::WT_TYPECHANGE,
@@ -81,13 +75,56 @@ pub fn load_status(repo: &Repository) -> Result<WorkStatus> {
                 }
                 None => (e.path().unwrap_or_default().to_string(), None),
             };
-            st.unstaged.push(FileChange { path, old_path, kind, additions: 0, deletions: 0 });
+            st.unstaged.push(FileChange::new(path, old_path, kind));
         }
     }
     st.unstaged.sort_by(|a, b| a.path.cmp(&b.path));
     st.staged.sort_by(|a, b| a.path.cmp(&b.path));
     st.conflicted.sort_by(|a, b| a.path.cmp(&b.path));
+    classify(repo, &mut st.unstaged, false);
+    classify(repo, &mut st.staged, true);
     Ok(st)
+}
+
+/// Above this many modified files, whitespace / mode-only detection is skipped.
+const CLASSIFY_LIMIT: usize = 5000;
+
+/// Flags modified files whose change is only about whitespace, line endings or file mode.
+fn classify(repo: &Repository, files: &mut [FileChange], staged: bool) {
+    let modified: Vec<usize> = (0..files.len()).filter(|&i| files[i].kind == ChangeKind::Modified).collect();
+    if modified.is_empty() || modified.len() > CLASSIFY_LIMIT {
+        return;
+    }
+    let mut opts = git2::DiffOptions::new();
+    opts.context_lines(0).include_untracked(false).ignore_submodules(true);
+    if modified.len() <= 64 {
+        // a few files: restrict the diff to them
+        opts.disable_pathspec_match(true);
+        for &i in &modified {
+            opts.pathspec(&files[i].path);
+        }
+    }
+    let diff = if staged {
+        let head = repo.head().ok().and_then(|h| h.peel_to_tree().ok());
+        repo.diff_tree_to_index(head.as_ref(), None, Some(&mut opts))
+    } else {
+        repo.diff_index_to_workdir(None, Some(&mut opts))
+    };
+    let Ok(diff) = diff else { return };
+    let mut found = std::collections::HashMap::new();
+    for i in 0..diff.deltas().len() {
+        let Some(d) = diff.get_delta(i) else { continue };
+        if d.status() != git2::Delta::Modified {
+            continue;
+        }
+        let Some(p) = d.new_file().path() else { continue };
+        if let Some(n) = super::diff::classify_delta(&diff, i) {
+            found.insert(p.to_string_lossy().replace('\\', "/"), n);
+        }
+    }
+    for &i in &modified {
+        files[i].noise = found.get(&files[i].path).copied();
+    }
 }
 
 pub fn stage_paths(repo: &Repository, paths: &[String]) -> Result<()> {

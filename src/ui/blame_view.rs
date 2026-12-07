@@ -99,7 +99,7 @@ fn load_history_diff(tab: &mut RepoTab, cx: &mut Ctx, oid: Oid, path: String) {
     cx.jobs.spawn(id, move |_| {
         let res = git2::Repository::open(&repo)
             .map_err(anyhow::Error::from)
-            .and_then(|r| crate::git::diff::file_diff(&r, &DiffSource::Commit(oid), &path, None, ctx_lines));
+            .and_then(|r| crate::git::diff::file_diff(&r, &DiffSource::Commit(oid), &path, None, ctx_lines, false));
         Box::new(move |app: &mut FalconApp| {
             if let Some(t) = app.tab_mut(id) {
                 if let CenterView::History(h) = &mut t.view {

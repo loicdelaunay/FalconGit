@@ -43,10 +43,28 @@ fn head_tree(repo: &Repository) -> Option<git2::Tree<'_>> {
     repo.head().ok()?.peel_to_tree().ok()
 }
 
-pub fn file_diff(repo: &Repository, src: &DiffSource, path: &str, old_path: Option<&str>, context: u32) -> Result<FileDiff> {
+/// Diff of one file. With `ignore_ws`, hunks are computed ignoring whitespace (and line
+/// endings) when the file has such changes; `noise` / `eol_changes` always describe the real diff.
+pub fn file_diff(repo: &Repository, src: &DiffSource, path: &str, old_path: Option<&str>, context: u32, ignore_ws: bool) -> Result<FileDiff> {
+    let mut fd = file_diff_with(repo, src, path, old_path, context, false)?;
+    let has_ws = fd.noise.is_some() || fd.eol_changes != (0, 0) || fd.has_ws_changes;
+    if ignore_ws && has_ws && !fd.binary && !fd.too_large && !fd.hunks.is_empty() {
+        let w = file_diff_with(repo, src, path, old_path, context, true)?;
+        fd.hunks = w.hunks;
+        fd.additions = w.additions;
+        fd.deletions = w.deletions;
+        fd.ws_ignored = true;
+    }
+    Ok(fd)
+}
+
+fn file_diff_with(repo: &Repository, src: &DiffSource, path: &str, old_path: Option<&str>, context: u32, ignore_ws: bool) -> Result<FileDiff> {
     let mut opts = base_opts(path, context);
     if let Some(op) = old_path {
         opts.pathspec(op);
+    }
+    if ignore_ws {
+        opts.ignore_whitespace(true);
     }
     let mut diff = match src {
         DiffSource::Unstaged => repo.diff_index_to_workdir(None, Some(&mut opts))?,
@@ -102,6 +120,17 @@ pub fn patch_to_file_diff(diff: &Diff, idx: usize) -> Result<FileDiff> {
     };
     let submodule = delta.new_file().mode() == git2::FileMode::Commit || delta.old_file().mode() == git2::FileMode::Commit;
     let mut fd = FileDiff { path, old_path, submodule, ..Default::default() };
+    let (om, nm) = (u32::from(delta.old_file().mode()), u32::from(delta.new_file().mode()));
+    let mode_changed = om != nm && om != 0 && nm != 0;
+    if mode_changed {
+        fd.mode_change = Some((om, nm));
+    }
+    if delta.status() == git2::Delta::Modified {
+        let (o, n) = (delta.old_file().id(), delta.new_file().id());
+        if !o.is_zero() && o == n {
+            fd.noise = Some(Noise { mode: mode_changed, ..Default::default() });
+        }
+    }
     if delta.new_file().size() as usize > MAX_DIFF_BYTES || delta.old_file().size() as usize > MAX_DIFF_BYTES {
         fd.too_large = true;
         return Ok(fd);
@@ -116,6 +145,12 @@ pub fn patch_to_file_diff(diff: &Diff, idx: usize) -> Result<FileDiff> {
     if delta.flags().is_binary() {
         fd.binary = true;
         return Ok(fd);
+    }
+    let a = analyze(&patch, false);
+    fd.eol_changes = (a.crlf_to_lf, a.lf_to_crlf);
+    fd.has_ws_changes = a.eol || a.ws;
+    if delta.status() == git2::Delta::Modified && !a.real {
+        fd.noise = Some(Noise { mode: mode_changed, eol: a.eol, whitespace: a.ws });
     }
     for h in 0..patch.num_hunks() {
         let (hunk, nlines) = patch.hunk(h)?;
@@ -163,6 +198,125 @@ pub fn patch_to_file_diff(diff: &Diff, idx: usize) -> Result<FileDiff> {
     Ok(fd)
 }
 
+#[derive(Default)]
+struct Analysis {
+    /// some changed line differs by more than whitespace
+    real: bool,
+    eol: bool,
+    ws: bool,
+    crlf_to_lf: usize,
+    lf_to_crlf: usize,
+}
+
+/// Compares the removed and added lines of a patch, change block by change block.
+fn analyze(patch: &Patch, stop_on_real: bool) -> Analysis {
+    fn strip(l: &[u8], c: u8) -> (&[u8], bool) {
+        match l.strip_suffix(&[c]) {
+            Some(x) => (x, true),
+            None => (l, false),
+        }
+    }
+    fn block(a: &mut Analysis, dels: &[&[u8]], adds: &[&[u8]]) {
+        if dels.is_empty() && adds.is_empty() {
+            return;
+        }
+        if dels.len() != adds.len() {
+            a.real = true;
+        }
+        for (x, y) in dels.iter().zip(adds.iter()) {
+            let (x, _) = strip(x, b'\n');
+            let (y, _) = strip(y, b'\n');
+            if x == y {
+                // only the newline at end of file differs
+                a.eol = true;
+                continue;
+            }
+            let (xs, xcr) = strip(x, b'\r');
+            let (ys, ycr) = strip(y, b'\r');
+            if xcr != ycr {
+                if xcr {
+                    a.crlf_to_lf += 1;
+                } else {
+                    a.lf_to_crlf += 1;
+                }
+            }
+            if xs == ys {
+                a.eol = true;
+            } else if xs.iter().filter(|c| !c.is_ascii_whitespace()).eq(ys.iter().filter(|c| !c.is_ascii_whitespace())) {
+                a.ws = true;
+                if xcr != ycr {
+                    a.eol = true;
+                }
+            } else {
+                a.real = true;
+            }
+        }
+    }
+    let mut a = Analysis::default();
+    for h in 0..patch.num_hunks() {
+        let Ok((_, n)) = patch.hunk(h) else {
+            a.real = true;
+            break;
+        };
+        let (mut dels, mut adds): (Vec<&[u8]>, Vec<&[u8]>) = (Vec::new(), Vec::new());
+        for l in 0..n {
+            let Ok(line) = patch.line_in_hunk(h, l) else { continue };
+            match line.origin() {
+                '-' => {
+                    if !adds.is_empty() {
+                        block(&mut a, &dels, &adds);
+                        dels.clear();
+                        adds.clear();
+                    }
+                    dels.push(line.content());
+                }
+                '+' => adds.push(line.content()),
+                '<' | '>' => a.eol = true,
+                '=' => {}
+                _ => {
+                    block(&mut a, &dels, &adds);
+                    dels.clear();
+                    adds.clear();
+                }
+            }
+        }
+        block(&mut a, &dels, &adds);
+        if a.real && stop_on_real {
+            break;
+        }
+    }
+    a
+}
+
+/// Whitespace / line-ending / mode-only classification of a modified file's patch.
+fn noise_of(patch: &Patch, mode: bool) -> Option<Noise> {
+    let delta = patch.delta();
+    if delta.flags().is_binary() {
+        let (o, n) = (delta.old_file().id(), delta.new_file().id());
+        return (!o.is_zero() && o == n).then_some(Noise { mode, ..Default::default() });
+    }
+    let a = analyze(patch, true);
+    (!a.real).then_some(Noise { mode, eol: a.eol, whitespace: a.ws })
+}
+
+/// Classifies delta `i` of `diff` (see [`Noise`]); None for real content changes.
+pub fn classify_delta(diff: &Diff, i: usize) -> Option<Noise> {
+    let d = diff.get_delta(i)?;
+    if d.status() != git2::Delta::Modified {
+        return None;
+    }
+    let mode = d.old_file().mode() != d.new_file().mode();
+    let (o, n) = (d.old_file().id(), d.new_file().id());
+    if !o.is_zero() && o == n {
+        return Some(Noise { mode, ..Default::default() });
+    }
+    if d.old_file().size() as usize > MAX_DIFF_BYTES || d.new_file().size() as usize > MAX_DIFF_BYTES {
+        return None;
+    }
+    let patch = Patch::from_diff(diff, i).ok()??;
+    noise_of(&patch, mode)
+}
+
 fn delta_kind(d: git2::Delta) -> ChangeKind {
     match d {
         git2::Delta::Added => ChangeKind::Added,
@@ -198,15 +352,22 @@ pub fn diff_files(diff: &mut Diff, with_stats: bool) -> Result<Vec<FileChange>> 
             None
         };
         let (mut additions, mut deletions) = (0, 0);
-        if with_stats && n <= 3000 {
+        let mut noise = None;
+        let mode = d.old_file().mode() != d.new_file().mode();
+        if kind == ChangeKind::Modified && !d.old_file().id().is_zero() && d.old_file().id() == d.new_file().id() {
+            noise = Some(Noise { mode, ..Default::default() });
+        } else if with_stats && n <= 3000 {
             if let Ok(Some(p)) = Patch::from_diff(diff, i) {
                 if let Ok((_, a, dl)) = p.line_stats() {
                     additions = a;
                     deletions = dl;
                 }
+                if kind == ChangeKind::Modified {
+                    noise = noise_of(&p, mode);
+                }
             }
         }
-        out.push(FileChange { path, old_path, kind, additions, deletions });
+        out.push(FileChange { path, old_path, kind, additions, deletions, noise });
     }
     Ok(out)
 }
@@ -452,22 +613,91 @@ mod tests {
         super::super::status::stage_all(&repo).unwrap();
         super::super::ops::commit(&repo, "init", false, None, None).unwrap();
         std::fs::write(dir.join("f.txt"), "1\nX\n3\n4\n5\n6\n7\n8\nY\n10\n").unwrap();
-        let fd = file_diff(&repo, &DiffSource::Unstaged, "f.txt", None, 1).unwrap();
+        let fd = file_diff(&repo, &DiffSource::Unstaged, "f.txt", None, 1, false).unwrap();
         assert_eq!(fd.hunks.len(), 2);
         // stage only the second hunk
         apply_partial(&repo, "f.txt", &fd.hunks[1], None, PatchMode::Stage).unwrap();
-        let staged = file_diff(&repo, &DiffSource::Staged, "f.txt", None, 1).unwrap();
+        let staged = file_diff(&repo, &DiffSource::Staged, "f.txt", None, 1, false).unwrap();
         assert_eq!(staged.hunks.len(), 1);
         assert!(staged.hunks[0].lines.iter().any(|l| l.content == "Y"));
         // unstage it again
         apply_partial(&repo, "f.txt", &staged.hunks[0], None, PatchMode::Unstage).unwrap();
-        let staged = file_diff(&repo, &DiffSource::Staged, "f.txt", None, 1).unwrap();
+        let staged = file_diff(&repo, &DiffSource::Staged, "f.txt", None, 1, false).unwrap();
         assert!(staged.hunks.is_empty());
         // discard first hunk from workdir
-        let fd = file_diff(&repo, &DiffSource::Unstaged, "f.txt", None, 1).unwrap();
+        let fd = file_diff(&repo, &DiffSource::Unstaged, "f.txt", None, 1, false).unwrap();
         apply_partial(&repo, "f.txt", &fd.hunks[0], None, PatchMode::Discard).unwrap();
         let content = std::fs::read_to_string(dir.join("f.txt")).unwrap();
         assert_eq!(content, "1\n2\n3\n4\n5\n6\n7\n8\nY\n10\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn whitespace_eol_mode_noise() {
+        let dir = std::env::temp_dir().join(format!("fg-noise-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let repo = Repository::init(&dir).unwrap();
+        let mut cfg = repo.config().unwrap();
+        cfg.set_str("user.name", "t").unwrap();
+        cfg.set_str("user.email", "t@t").unwrap();
+        cfg.set_bool("core.autocrlf", false).unwrap();
+        cfg.set_bool("core.filemode", true).unwrap();
+        let body = "fn a() {\n    x();\n}\n";
+        for f in ["eol.rs", "ws.rs", "mode.sh", "real.rs", "mixed.rs"] {
+            std::fs::write(dir.join(f), body).unwrap();
+        }
+        let mut idx = repo.index().unwrap();
+        idx.add_all(["*"].iter(), git2::IndexAddOption::DEFAULT, None).unwrap();
+        idx.write().unwrap();
+        let tree = repo.find_tree(idx.write_tree().unwrap()).unwrap();
+        let sig = repo.signature().unwrap();
+        repo.commit(Some("HEAD"), &sig, &sig, "init", &tree, &[]).unwrap();
+        std::fs::write(dir.join("eol.rs"), body.replace('\n', "\r\n")).unwrap();
+        std::fs::write(dir.join("ws.rs"), "fn a() {\n\tx();  \n}\n").unwrap();
+        std::fs::write(dir.join("real.rs"), "fn a() {\n    y();\n}\n").unwrap();
+        std::fs::write(dir.join("mixed.rs"), "fn a() {\r\n    y();\n}\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(dir.join("mode.sh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let st = crate::git::status::load_status(&repo).unwrap();
+        let noise = |p: &str| st.unstaged.iter().find(|f| f.path == p).unwrap().noise;
+        assert_eq!(noise("eol.rs"), Some(Noise { mode: false, eol: true, whitespace: false }));
+        assert_eq!(noise("ws.rs"), Some(Noise { mode: false, eol: false, whitespace: true }));
+        assert_eq!(noise("real.rs"), None);
+        assert_eq!(noise("mixed.rs"), None);
+        #[cfg(unix)]
+        assert_eq!(noise("mode.sh"), Some(Noise { mode: true, eol: false, whitespace: false }));
+        // diff details
+        let fd = file_diff(&repo, &DiffSource::Unstaged, "eol.rs", None, 3, false).unwrap();
+        assert_eq!(fd.eol_changes, (0, 3));
+        assert!(!fd.ws_ignored && !fd.hunks.is_empty());
+        let fd = file_diff(&repo, &DiffSource::Unstaged, "eol.rs", None, 3, true).unwrap();
+        assert!(fd.ws_ignored && fd.hunks.is_empty());
+        let fd = file_diff(&repo, &DiffSource::Unstaged, "mixed.rs", None, 3, true).unwrap();
+        assert!(fd.ws_ignored);
+        assert_eq!(fd.additions, 1);
+        let fd = file_diff(&repo, &DiffSource::Unstaged, "real.rs", None, 3, true).unwrap();
+        assert!(!fd.ws_ignored && fd.noise.is_none());
+        #[cfg(unix)]
+        {
+            let fd = file_diff(&repo, &DiffSource::Unstaged, "mode.sh", None, 3, false).unwrap();
+            assert_eq!(fd.mode_change, Some((0o100644, 0o100755)));
+        }
+        // staged side and commit lists
+        crate::git::status::stage_all(&repo).unwrap();
+        let st = crate::git::status::load_status(&repo).unwrap();
+        assert!(st.staged.iter().find(|f| f.path == "eol.rs").unwrap().noise.is_some());
+        assert!(st.staged.iter().find(|f| f.path == "real.rs").unwrap().noise.is_none());
+        let mut idx = repo.index().unwrap();
+        let tree = repo.find_tree(idx.write_tree().unwrap()).unwrap();
+        let head = repo.head().unwrap().peel_to_commit().unwrap();
+        let oid = repo.commit(Some("HEAD"), &sig, &sig, "noise", &tree, &[&head]).unwrap();
+        let det = commit_details(&repo, oid).unwrap();
+        let n = |p: &str| det.files.iter().find(|f| f.path == p).unwrap().noise;
+        assert!(n("ws.rs").unwrap().whitespace);
+        assert!(n("eol.rs").unwrap().eol);
+        assert_eq!(n("real.rs"), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

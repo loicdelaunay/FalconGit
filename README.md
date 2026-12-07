@@ -56,6 +56,11 @@ déploie toutes ses branches/tags pour pouvoir glisser celle que l'on veut.
 - Surlignage intra-ligne des mots modifiés
 - **Stage / unstage / discard par hunk ou par ligne** (clic dans la gouttière, Maj+clic pour une plage)
 - Historique du fichier (avec suivi des renommages) et **blame**
+- **Ignore whitespace** (dans la liste des fichiers et dans le diff) : masque les fichiers dont seuls les
+  espaces, les fins de ligne (CRLF / LF) ou le mode (bit exécutable) changent — badges `EOL` / `WS` / `MODE`,
+  ligne « N fichier(s) masqué(s) » avec actions (stage, discard), et diff calculé en ignorant les espaces
+- Fins de ligne affichées (pastilles `CRLF` / `LF`), espaces et tabulations visibles (`·` / `→`) quand seuls
+  eux changent, bandeau « File mode changed 100644 → 100755 » avec un bouton pour poser `core.fileMode = false`
 
 ### Opérations Git
 Checkout (branches, branches distantes avec suivi, commits, tags), créer / renommer / supprimer des

@@ -250,6 +250,8 @@ pub struct Settings {
     pub sidebar_collapsed: bool,
     /// file lists shown as a tree (commit details and staging area)
     pub file_tree_view: bool,
+    /// hide whitespace / line-ending / mode-only changes (file lists) and ignore whitespace in diffs
+    pub ignore_whitespace: bool,
     pub view_all_files: bool,
     pub detail_open: bool,
     pub commit_summary_limit: usize,
@@ -317,6 +319,7 @@ impl Default for Settings {
             sidebar_open: true,
             sidebar_collapsed: false,
             file_tree_view: true,
+            ignore_whitespace: false,
             view_all_files: false,
             detail_open: true,
             commit_summary_limit: 72,

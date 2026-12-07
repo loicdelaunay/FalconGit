@@ -626,6 +626,9 @@ fn file_line(f: &git::FileChange) -> String {
     if f.additions + f.deletions > 0 {
         let _ = write!(s, "  +{} -{}", f.additions, f.deletions);
     }
+    if let Some(n) = f.noise {
+        let _ = write!(s, "  [no real change: {}]", n.label());
+    }
     s
 }
 

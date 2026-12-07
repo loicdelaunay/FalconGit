@@ -36,6 +36,9 @@ enum Act {
     History,
     Blame,
     Edit,
+    ToggleWs,
+    ToggleWsOff,
+    FileModeOff,
 }
 
 pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
@@ -45,6 +48,7 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
     let wip = matches!(d.source, DiffSource::Unstaged | DiffSource::Staged);
 
     // ------------------------------------------------------------ header
+    let compact = ui.available_width() < 980.0;
     egui::Frame::new().fill(pal.panel).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
         egui::Sides::new().shrink_left().truncate().show(
             ui,
@@ -63,6 +67,9 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
             |ui| {
                 if ui.button(icon::CROSS).on_hover_text("Close (Esc)").clicked() {
                     act = Some(Act::Close);
+                }
+                if super::detail::ignore_ws_toggle(ui, cx, 0, compact) {
+                    act = Some(Act::ToggleWs);
                 }
                 let mut mode = d.mode;
                 if widgets::segmented(ui, &mut mode, &[(DiffMode::Hunk, icon::LOG, "Hunk"), (DiffMode::Inline, icon::FILE, "Inline"), (DiffMode::Split, icon::TUNE, "Split")], &pal) {
@@ -122,12 +129,28 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
                 }
             }
         } else if f.hunks.is_empty() {
-            centered(ui, "No changes (whitespace or mode only)", &pal);
+            change_banner(ui, f, wip && !d.staged, &pal, &mut act);
+            let text = if f.ws_ignored {
+                "No changes once whitespace is ignored"
+            } else if f.mode_change.is_some() {
+                "Only the file mode changed"
+            } else {
+                "No content change"
+            };
+            centered(ui, text, &pal);
+            if f.ws_ignored {
+                ui.vertical_centered(|ui| {
+                    if ui.button(format!("{} Show whitespace changes", icon::EYE)).clicked() {
+                        act = Some(Act::ToggleWsOff);
+                    }
+                });
+            }
         } else {
             if f.lfs_pointer {
                 ui.label(RichText::new(format!("{} This file is stored with Git LFS (pointer file shown)", icon::INFO)).color(pal.warn));
             }
-            let can_lines = wip && !f.lossy;
+            change_banner(ui, f, wip && !d.staged, &pal, &mut act);
+            let can_lines = wip && !f.lossy && !f.ws_ignored;
             let tab_size = cx.settings.tab_size;
             match d.mode {
                 DiffMode::Split => split_view(ui, d, &pal, tab_size, can_lines, &mut act),
@@ -159,6 +182,18 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
                 if cur_mode.1 != full {
                     tab.load_diff(cx.settings, cx.jobs);
                 }
+            }
+            // the setting was already flipped by whoever raised the action
+            Act::ToggleWs => tab.load_diff(cx.settings, cx.jobs),
+            Act::ToggleWsOff => {
+                cx.settings.ignore_whitespace = false;
+                tab.load_diff(cx.settings, cx.jobs);
+            }
+            Act::FileModeOff => {
+                tab.op(cx.jobs, "Ignore file mode", |r, _| {
+                    r.config()?.set_bool("core.fileMode", false)?;
+                    Ok(crate::tab::Done::msg("core.fileMode = false: executable-bit changes are now ignored in this repository"))
+                });
             }
             Act::StageFile => tab.stage_files(cx.jobs, vec![path]),
             Act::UnstageFile => tab.unstage_files(cx.jobs, vec![path]),
@@ -209,6 +244,126 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
             }
         }
     }
+}
+
+/// Explains file mode / line-ending / whitespace changes above the hunks.
+fn change_banner(ui: &mut Ui, f: &FileDiff, unstaged: bool, pal: &Palette, act: &mut Option<Act>) {
+    let mut lines: Vec<String> = Vec::new();
+    if let Some((o, n)) = f.mode_change {
+        let what = match (o & 0o111 != 0, n & 0o111 != 0) {
+            (false, true) => " — executable bit added",
+            (true, false) => " — executable bit removed",
+            _ => "",
+        };
+        lines.push(format!("File mode changed: {o:o} → {n:o}{what}"));
+    }
+    let (to_lf, to_crlf) = f.eol_changes;
+    if to_lf > 0 {
+        lines.push(format!("Line endings changed: CRLF → LF on {to_lf} line(s)"));
+    }
+    if to_crlf > 0 {
+        lines.push(format!("Line endings changed: LF → CRLF on {to_crlf} line(s)"));
+    }
+    if let Some(n) = f.noise {
+        if n.eol && to_lf + to_crlf == 0 {
+            lines.push("Newline at end of file changed".into());
+        }
+        if n.whitespace {
+            lines.push("Only whitespace changed (indentation, trailing spaces, tabs)".into());
+        }
+    }
+    if f.ws_ignored {
+        lines.push("Whitespace is ignored: lines that only differ by whitespace or line endings are hidden (line staging is disabled)".into());
+    }
+    if lines.is_empty() {
+        return;
+    }
+    let mode_only = f.noise.is_some_and(|n| n.mode && !n.eol && !n.whitespace);
+    egui::Frame::new()
+        .fill(pal.accent.gamma_multiply(0.10))
+        .stroke(egui::Stroke::new(1.0, pal.accent.gamma_multiply(0.45)))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(egui::Margin::symmetric(10, 6))
+        .outer_margin(egui::Margin::symmetric(8, 6))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            for l in &lines {
+                ui.label(RichText::new(format!("{}  {l}", icon::INFO)).size(12.5));
+            }
+            if let Some(n) = f.noise {
+                let t = if n.eol || n.whitespace { "The content is the same once whitespace is ignored." } else { "The content itself did not change." };
+                ui.label(RichText::new(t).size(11.5).color(pal.text_weak));
+            }
+            if !f.ws_ignored && !(mode_only && unstaged) {
+                return;
+            }
+            ui.horizontal(|ui| {
+                if f.ws_ignored && ui.small_button(format!("{} Show whitespace changes", icon::EYE)).clicked() {
+                    *act = Some(Act::ToggleWsOff);
+                }
+                if mode_only && unstaged {
+                    if ui
+                        .small_button("Ignore file mode changes in this repository")
+                        .on_hover_text("Sets core.fileMode = false for this repository: changes of the executable bit (common on Windows, WSL or shared drives) are no longer reported")
+                        .clicked()
+                    {
+                        *act = Some(Act::FileModeOff);
+                    }
+                }
+            });
+        });
+}
+
+/// Text of a line with whitespace made visible (· for spaces, → for tabs; CR dropped).
+fn visible_ws(s: &str, tab: usize) -> String {
+    let mut out = String::with_capacity(s.len() + 8);
+    let mut col = 0;
+    for ch in s.chars() {
+        match ch {
+            '\t' => {
+                let n = tab - (col % tab.max(1));
+                out.push('→');
+                out.extend(std::iter::repeat_n(' ', n.saturating_sub(1)));
+                col += n;
+            }
+            ' ' => {
+                out.push('·');
+                col += 1;
+            }
+            '\r' => {}
+            c => {
+                out.push(c);
+                col += 1;
+            }
+        }
+    }
+    out
+}
+
+/// Both lines are equal once whitespace (including CR) is ignored, but differ.
+fn ws_only_pair(a: &str, b: &str) -> bool {
+    a != b && a.chars().filter(|c| !c.is_whitespace()).eq(b.chars().filter(|c| !c.is_whitespace()))
+}
+
+/// Display text, word-diff ranges and the line-ending pill of a changed line given its paired line.
+fn render_changed(content: &str, other: Option<&str>, is_del: bool, tab: usize) -> (String, Vec<(usize, usize)>, Option<&'static str>) {
+    let Some(other) = other else { return (expand_tabs(content, tab), vec![], None) };
+    // show spaces / tabs only when they changed (not for a pure CRLF <-> LF change)
+    let ws = ws_only_pair(content.trim_end_matches('\r'), other.trim_end_matches('\r'));
+    let show = |x: &str| if ws { visible_ws(x, tab) } else { expand_tabs(x, tab) };
+    let (a, b) = (show(content), show(other));
+    let ranges = if is_del { word_diff(&a, &b).0 } else { word_diff(&b, &a).1 };
+    let eol = (content.ends_with('\r') != other.ends_with('\r')).then_some(if content.ends_with('\r') { "CRLF" } else { "LF" });
+    (a, ranges, eol)
+}
+
+/// Small "CRLF" / "LF" marker drawn after a line.
+fn eol_pill(painter: &egui::Painter, at: Pos2, label: &str, color: Color32, pal: &Palette) {
+    let font = FontId::proportional(9.5);
+    let w = if label.len() > 2 { 30.0 } else { 18.0 };
+    let r = Rect::from_min_size(Pos2::new(at.x + 6.0, at.y - 6.5), Vec2::new(w, 13.0));
+    painter.rect_filled(r, CornerRadius::same(3), color);
+    painter.text(r.center(), egui::Align2::CENTER_CENTER, label, font, pal.text);
 }
 
 fn centered(ui: &mut Ui, text: &str, pal: &Palette) {
@@ -349,10 +504,10 @@ fn hunk_header(ui: &mut Ui, rect: Rect, d: &DiffState, h: usize, pal: &Palette, 
     if can_lines && d.mode == DiffMode::Hunk {
         let mut x = rect.right() - 8.0;
         let mut button = |label: &str, a: Act, ui: &mut Ui| {
-            let w = 10.0 + label.len() as f32 * 6.8;
+            let w = 28.0 + ui.fonts_mut(|f| f.layout_no_wrap(label.to_string(), FontId::proportional(11.0), Color32::WHITE).size().x);
             let r = Rect::from_min_max(Pos2::new(x - w, rect.top() + 1.0), Pos2::new(x, rect.bottom() - 1.0));
             x -= w + 6.0;
-            if ui.put(r, egui::Button::new(RichText::new(label).size(11.0)).small()).clicked() {
+            if ui.put(r, egui::Button::new(RichText::new(label).size(11.0)).small().wrap_mode(egui::TextWrapMode::Extend)).clicked() {
                 *act = Some(a);
             }
         };
@@ -434,16 +589,22 @@ fn unified_view(ui: &mut Ui, d: &mut DiffState, pal: &Palette, tab_size: usize, 
                     gp.text(Pos2::new(rect.left() + 36.0, rect.center().y), egui::Align2::RIGHT_CENTER, num(line.old_no), FontId::monospace(11.0), pal.text_weak);
                     gp.text(Pos2::new(rect.left() + 76.0, rect.center().y), egui::Align2::RIGHT_CENTER, num(line.new_no), FontId::monospace(11.0), pal.text_weak);
                     gp.text(Pos2::new(rect.left() + 90.0, rect.center().y), egui::Align2::LEFT_CENTER, sign, FontId::monospace(12.5), fg);
-                    let text = expand_tabs(&line.content, tab_size);
-                    let ranges = match (line.kind, pairs_cache[h][l]) {
-                        (LineKind::Del, Some(p)) => word_diff(&text, &expand_tabs(&f.hunks[h].lines[p].content, tab_size)).0,
-                        (LineKind::Add, Some(p)) => word_diff(&expand_tabs(&f.hunks[h].lines[p].content, tab_size), &text).1,
-                        _ => vec![],
+                    let (text, ranges, eol) = match line.kind {
+                        LineKind::Del | LineKind::Add => {
+                            let other = pairs_cache[h][l].map(|p| f.hunks[h].lines[p].content.as_str());
+                            render_changed(&line.content, other, line.kind == LineKind::Del, tab_size)
+                        }
+                        _ => (expand_tabs(&line.content, tab_size), vec![], None),
                     };
                     let strong = if line.kind == LineKind::Add { pal.add_strong } else { pal.del_strong };
                     let job = if line.kind == LineKind::NoNewline { line_job(&text, crate::syntax::Lang::Plain, pal.dark, &[], strong) } else { line_job(&text, lang, pal.dark, &ranges, strong) };
                     let galley = ui.fonts_mut(|fo| fo.layout_job(job));
-                    ui.painter().galley(Pos2::new(rect.left() + 104.0, rect.center().y - galley.size().y / 2.0), galley, fg);
+                    let gpos = Pos2::new(rect.left() + 104.0, rect.center().y - galley.size().y / 2.0);
+                    let end = Pos2::new(gpos.x + galley.size().x, rect.center().y);
+                    ui.painter().galley(gpos, galley, fg);
+                    if let Some(e) = eol {
+                        eol_pill(ui.painter(), end, e, strong, pal);
+                    }
                     if can_lines && resp.clicked() {
                         if let Some(p) = resp.interact_pointer_pos() {
                             if p.x < rect.left() + 100.0 {
@@ -519,11 +680,9 @@ fn split_view(ui: &mut Ui, d: &mut DiffState, pal: &Palette, tab_size: usize, ca
             match rows[i] {
                 SRow::Header(h) => hunk_header(ui, rect, d, h, pal, false, act),
                 SRow::Pair(a, b) => {
-                    let ranges = match (a, b) {
-                        (Some((h1, l1)), Some((h2, l2))) if f.hunks[h1].lines[l1].kind == LineKind::Del => {
-                            word_diff(&expand_tabs(&f.hunks[h1].lines[l1].content, tab_size), &expand_tabs(&f.hunks[h2].lines[l2].content, tab_size))
-                        }
-                        _ => (vec![], vec![]),
+                    let paired = match (a, b) {
+                        (Some((h1, l1)), Some((h2, l2))) if f.hunks[h1].lines[l1].kind == LineKind::Del => Some((f.hunks[h1].lines[l1].content.as_str(), f.hunks[h2].lines[l2].content.as_str())),
+                        _ => None,
                     };
                     for (side, item) in [(0, a), (1, b)] {
                         let r = Rect::from_min_size(Pos2::new(rect.left() + side as f32 * half, rect.top()), Vec2::new(half - 2.0, LINE_H));
@@ -544,12 +703,25 @@ fn split_view(ui: &mut Ui, d: &mut DiffState, pal: &Palette, tab_size: usize, ca
                         }
                         let no = if side == 0 { line.old_no } else { line.new_no };
                         p.text(Pos2::new(r.left() + 38.0, r.center().y), egui::Align2::RIGHT_CENTER, no.map(|x| x.to_string()).unwrap_or_default(), FontId::monospace(11.0), pal.text_weak);
-                        let rg = if side == 0 { &ranges.0 } else { &ranges.1 };
                         let strong = if side == 0 { pal.del_strong } else { pal.add_strong };
-                        let _ = fg;
-                        let job = line_job(&expand_tabs(&line.content, tab_size), lang, pal.dark, rg, strong);
+                        let (text, rg, eol) = match paired {
+                            Some((old, new)) => {
+                                if side == 0 {
+                                    render_changed(old, Some(new), true, tab_size)
+                                } else {
+                                    render_changed(new, Some(old), false, tab_size)
+                                }
+                            }
+                            None => (expand_tabs(&line.content, tab_size), vec![], None),
+                        };
+                        let job = line_job(&text, lang, pal.dark, &rg, strong);
                         let galley = ui.fonts_mut(|fo| fo.layout_job(job));
-                        p.galley(Pos2::new(r.left() + 48.0, r.center().y - galley.size().y / 2.0), galley, fg);
+                        let gpos = Pos2::new(r.left() + 48.0, r.center().y - galley.size().y / 2.0);
+                        let end = Pos2::new(gpos.x + galley.size().x, r.center().y);
+                        p.galley(gpos, galley, fg);
+                        if let Some(e) = eol {
+                            eol_pill(&p, end, e, strong, pal);
+                        }
                         if can_lines && resp.clicked() {
                             if let Some(pp) = resp.interact_pointer_pos() {
                                 if r.contains(pp) && pp.x < r.left() + 44.0 && line.kind != LineKind::Context {
