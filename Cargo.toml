@@ -10,6 +10,8 @@ repository = "https://github.com/loicdelaunay/FalconGit"
 eframe = { version = "0.37", default-features = false, features = ["default_fonts", "system_fonts", "glow", "wayland", "x11", "clipboard", "links", "persistence"] }
 egui = "0.37"
 egui_extras = { version = "0.37", default-features = false }
+# system font enumeration (already used by eframe's system font fallback)
+fontique = { version = "0.11.1", default-features = false, features = ["system", "fontconfig-dlopen"] }
 git2 = { version = "0.21", default-features = false, features = ["https", "ssh", "vendored-libgit2"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

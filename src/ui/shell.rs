@@ -220,7 +220,7 @@ fn repo_view(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx, global_busy: &[crate:
                         tab.show_terminal = false;
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if widgets::small_icon_button(ui, "\u{e5cd}", "Close").clicked() {
+                        if widgets::small_icon_button(ui, "\u{f05cd}", "Close").clicked() {
                             tab.show_terminal = false;
                             tab.show_log = false;
                         }
@@ -370,7 +370,7 @@ fn status_bar(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx, global_busy: &[crate
                         tab.show_terminal = !tab.show_terminal;
                     }
                     let profile = cx.settings.profiles.get(cx.settings.active_profile).map(|p| p.name.clone()).unwrap_or_default();
-                    ui.menu_button(RichText::new(format!("\u{f0d3} {profile}")).size(11.0).color(pal.text_weak), |ui| {
+                    ui.menu_button(RichText::new(format!("\u{f10d3} {profile}")).size(11.0).color(pal.text_weak), |ui| {
                         let n = cx.settings.profiles.len();
                         for i in 0..n {
                             let name = cx.settings.profiles[i].name.clone();

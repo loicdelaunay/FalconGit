@@ -87,6 +87,7 @@ fn main() -> eframe::Result<()> {
         return Ok(());
     }
     updater::cleanup_previous();
+    let render = startup_render_settings();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("FalconGit")
@@ -95,7 +96,63 @@ fn main() -> eframe::Result<()> {
             .with_icon(app_icon())
             .with_decorations(!ui::shell::CUSTOM_TITLEBAR),
         persist_window: true,
+        multisampling: render.msaa,
+        dithering: render.dithering,
+        glow_options: eframe::egui_glow::GlowConfiguration {
+            vsync: render.vsync,
+            hardware_acceleration: match render.hw_accel {
+                settings::HwAccel::Preferred => eframe::egui_glow::HardwareAcceleration::Preferred,
+                settings::HwAccel::Required => eframe::egui_glow::HardwareAcceleration::Required,
+                settings::HwAccel::Off => eframe::egui_glow::HardwareAcceleration::Off,
+            },
+            ..Default::default()
+        },
         ..Default::default()
     };
-    eframe::run_native("FalconGit", options, Box::new(|cc| Ok(Box::new(app::FalconApp::new(cc)))))
+    let risky = risky_render(&render);
+    let res = eframe::run_native("FalconGit", options, Box::new(|cc| Ok(Box::new(app::FalconApp::new(cc)))));
+    if res.is_err() && risky && render_probe_path().exists() {
+        // the window could not be created with these GPU options (e.g. unsupported MSAA level):
+        // start again, the new process resets them and says so
+        eprintln!("Could not start with the chosen GPU options ({:?}); restarting with the defaults", res.as_ref().err());
+        if let Ok(exe) = std::env::current_exe() {
+            if updater::relaunch(&exe).is_ok() {
+                return Ok(());
+            }
+        }
+    }
+    res
+}
+
+/// Set when the GPU options of the settings were reset because the previous start failed.
+pub static RENDER_RESET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Marker written before starting with non-default GPU options and removed after the first
+/// frame: if it is still there at the next start, those options crashed the app.
+pub fn render_probe_path() -> std::path::PathBuf {
+    settings::config_dir().join("render-probe")
+}
+
+fn risky_render(r: &settings::RenderSettings) -> bool {
+    r.msaa > 0 || r.hw_accel != settings::HwAccel::Preferred
+}
+
+fn startup_render_settings() -> settings::RenderSettings {
+    let mut st = settings::Settings::load();
+    let risky = risky_render;
+    let probe = render_probe_path();
+    if probe.exists() {
+        let _ = std::fs::remove_file(&probe);
+        if risky(&st.render) {
+            st.render.msaa = 0;
+            st.render.hw_accel = settings::HwAccel::Preferred;
+            st.save();
+            RENDER_RESET.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    if risky(&st.render) {
+        let _ = std::fs::create_dir_all(settings::config_dir());
+        let _ = std::fs::write(&probe, b"starting");
+    }
+    st.render
 }

@@ -356,7 +356,7 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
 
         if graph.truncated && last == n_rows {
             let y = yc(n_rows - 1);
-            painter.text(Pos2::new(cols.msg.0 + 6.0, y), Align2::LEFT_CENTER, format!("\u{ead0} Load more commits (showing {})", graph.commits.len()), FontId::proportional(13.0), pal.accent);
+            painter.text(Pos2::new(cols.msg.0 + 6.0, y), Align2::LEFT_CENTER, format!("\u{f0ad0} Load more commits (showing {})", graph.commits.len()), FontId::proportional(13.0), pal.accent);
         }
         // overlay listing every label of the hovered commit (GitKraken-like expansion)
         let mut overlay_rect = None;
@@ -531,7 +531,7 @@ fn ref_icon(k: RefKind) -> &'static str {
         RefKind::RemoteBranch => icon::CLOUD,
         RefKind::Tag => icon::TAG,
         RefKind::Stash => icon::STASH,
-        RefKind::Head => "\u{e5c8}",
+        RefKind::Head => "\u{f05c8}",
     }
 }
 
@@ -688,7 +688,7 @@ fn header(ui: &mut Ui, cx: &mut Ctx, full: Rect, cols: Cols) {
     // column visibility menu
     let menu_rect = Rect::from_min_size(rect.right_top() - Vec2::new(22.0, 0.0), Vec2::new(22.0, HEADER_H));
     ui.scope_builder(egui::UiBuilder::new().max_rect(menu_rect), |ui| {
-        ui.menu_button(RichText::new("\u{e429}").size(11.0), |ui| {
+        ui.menu_button(RichText::new("\u{f0429}").size(11.0), |ui| {
             let c = &mut cx.settings.columns;
             ui.checkbox(&mut c.show_refs, "Branch / Tag");
             ui.checkbox(&mut c.show_graph, "Graph");
@@ -735,16 +735,16 @@ fn search_bar(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
                     tab.select_commit(oid, cx.jobs);
                 }
             };
-            if ui.small_button("\u{e316}").clicked() {
+            if ui.small_button("\u{f0316}").clicked() {
                 go(tab, -1);
             }
-            if ui.small_button("\u{e5cf}").clicked() || enter {
+            if ui.small_button("\u{f05cf}").clicked() || enter {
                 go(tab, 1);
                 if enter {
                     tab.graph_ui.search_focus = true;
                 }
             }
-            if ui.input(|i| i.key_pressed(egui::Key::Escape)) || ui.small_button("\u{e5cd}").clicked() {
+            if ui.input(|i| i.key_pressed(egui::Key::Escape)) || ui.small_button("\u{f05cd}").clicked() {
                 tab.graph_ui.search_open = false;
                 tab.graph_ui.search.clear();
                 tab.graph_ui.matches.clear();

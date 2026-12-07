@@ -171,25 +171,68 @@ pub fn initials(name: &str) -> String {
     s
 }
 
-/// Installs Google Sans Flex (UI), the Material Symbols icon font and text sizes.
-pub fn install_fonts(ctx: &egui::Context) {
+/// Installs the interface / code fonts (built-in or system), the Material Symbols icon font
+/// and text sizes. Returns warnings (e.g. a system font that could not be loaded).
+pub fn install_fonts(ctx: &egui::Context, r: &crate::settings::RenderSettings) -> Vec<String> {
+    use egui::epaint::text::{HintingTarget, SmoothHinting};
     use egui::{FontData, FontDefinitions, FontFamily, FontId, TextStyle};
     use std::sync::Arc;
+    let mut warnings = Vec::new();
     let mut defs = FontDefinitions::default();
-    defs.font_data.insert("gsans".into(), Arc::new(FontData::from_static(include_bytes!("../assets/fonts/GoogleSansFlex-Regular.ttf"))));
-    defs.font_data.insert("gsans-medium".into(), Arc::new(FontData::from_static(include_bytes!("../assets/fonts/GoogleSansFlex-Medium.ttf"))));
+    let builtin_regular = || FontData::from_static(include_bytes!("../assets/fonts/GoogleSansFlex-Regular.ttf"));
+    let builtin_medium = || FontData::from_static(include_bytes!("../assets/fonts/GoogleSansFlex-Medium.ttf"));
+    let (regular, medium) = if r.ui_font.is_empty() {
+        (builtin_regular(), builtin_medium())
+    } else {
+        match (load_system_font(&r.ui_font, 400.0), load_system_font(&r.ui_font, 500.0)) {
+            (Some(a), b) => {
+                let b = b.unwrap_or_else(|| a.clone());
+                (a, b)
+            }
+            _ => {
+                warnings.push(format!("Interface font \"{}\" not found: using Google Sans Flex", r.ui_font));
+                (builtin_regular(), builtin_medium())
+            }
+        }
+    };
+    let body = if r.ui_medium { medium.clone() } else { regular };
+    defs.font_data.insert("ui".into(), Arc::new(body));
+    defs.font_data.insert("ui-medium".into(), Arc::new(medium));
     let mut icons = FontData::from_static(include_bytes!("../assets/fonts/MaterialSymbolsRounded-subset.ttf"));
     icons.tweak.scale = 1.15;
     icons.tweak.y_offset_factor = 0.08;
     defs.font_data.insert("icons".into(), Arc::new(icons));
     let prop = defs.families.entry(FontFamily::Proportional).or_default();
-    prop.insert(0, "gsans".into());
+    prop.insert(0, "ui".into());
     prop.insert(1, "icons".into());
     let mono = defs.families.entry(FontFamily::Monospace).or_default();
-    mono.insert(1, "icons".into());
-    let mut medium = vec!["gsans-medium".to_string(), "icons".to_string()];
-    medium.extend(defs.families[&FontFamily::Proportional].iter().skip(2).cloned());
-    defs.families.insert(FontFamily::Name("medium".into()), medium);
+    if !r.mono_font.is_empty() {
+        match load_system_font(&r.mono_font, 400.0) {
+            Some(fd) => {
+                defs.font_data.insert("code".into(), Arc::new(fd));
+                mono.insert(0, "code".into());
+            }
+            None => warnings.push(format!("Code font \"{}\" not found: using Hack", r.mono_font)),
+        }
+    }
+    let at = mono.len().min(1);
+    mono.insert(at, "icons".into());
+    let mut medium_family = vec!["ui-medium".to_string(), "icons".to_string()];
+    medium_family.extend(defs.families[&FontFamily::Proportional].iter().skip(2).cloned());
+    defs.families.insert(FontFamily::Name("medium".into()), medium_family);
+    // hinting flavour for every font
+    let target = match r.hinting {
+        crate::settings::Hinting::Light => Some(HintingTarget::Smooth(SmoothHinting { light: true, ..Default::default() })),
+        crate::settings::Hinting::Full => Some(HintingTarget::Smooth(SmoothHinting { light: false, symmetric_rendering: false, preserve_linear_metrics: false })),
+        _ => None,
+    };
+    if let Some(t) = target {
+        for fd in defs.font_data.values_mut() {
+            let mut f = (**fd).clone();
+            f.tweak.hinting_target = t;
+            *fd = Arc::new(f);
+        }
+    }
     ctx.set_fonts(defs);
     ctx.all_styles_mut(|s| {
         s.text_styles.insert(TextStyle::Body, FontId::proportional(13.5));
@@ -198,6 +241,67 @@ pub fn install_fonts(ctx: &egui::Context) {
         s.text_styles.insert(TextStyle::Monospace, FontId::monospace(12.5));
         s.text_styles.insert(TextStyle::Heading, FontId::new(17.0, FontFamily::Name("medium".into())));
     });
+    warnings
+}
+
+/// Applies the text rasterisation and shape anti-aliasing options.
+pub fn apply_render(ctx: &egui::Context, r: &crate::settings::RenderSettings) {
+    use crate::settings::{Hinting, TextContrast};
+    use egui::epaint::FontColorTransferFunction as F;
+    for theme in [egui::Theme::Dark, egui::Theme::Light] {
+        ctx.style_mut_of(theme, |s| {
+            let t = &mut s.visuals.text_options;
+            t.font_hinting = r.hinting != Hinting::Off;
+            t.subpixel_binning = r.subpixel_positioning;
+            t.color_transfer_function = match r.contrast {
+                TextContrast::Auto => {
+                    if theme == egui::Theme::Dark {
+                        F::DARK_MODE_DEFAULT
+                    } else {
+                        F::LIGHT_MODE_DEFAULT
+                    }
+                }
+                TextContrast::Thin => F::Off,
+                TextContrast::Bold => F::TwoCoverageMinusCoverageSq,
+                TextContrast::Custom => F::Gamma(r.text_gamma.clamp(0.2, 3.0)),
+            };
+        });
+    }
+    ctx.tessellation_options_mut(|o| {
+        o.feathering = r.antialiasing;
+        o.feathering_size_in_pixels = r.aa_width.clamp(0.25, 3.0);
+        o.round_text_to_pixels = r.snap_text;
+        o.round_line_segments_to_pixels = r.snap_shapes;
+        o.round_rects_to_pixels = r.snap_shapes;
+    });
+}
+
+/// Font families installed on the system (sorted, deduplicated). Cached after the first call.
+pub fn system_font_families() -> Vec<String> {
+    static CACHE: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    CACHE
+        .get_or_init(|| {
+            let mut col = fontique::Collection::new(fontique::CollectionOptions { shared: false, system_fonts: true });
+            let mut v: Vec<String> = col.family_names().filter(|n| !n.starts_with('.')).map(|n| n.to_string()).collect();
+            v.sort_by_key(|a| a.to_lowercase());
+            v.dedup();
+            v
+        })
+        .clone()
+}
+
+/// Loads the face of a system font family closest to `weight` (400 regular, 500 medium).
+pub fn load_system_font(family: &str, weight: f32) -> Option<egui::FontData> {
+    use fontique::{FontStyle, FontWeight, FontWidth};
+    let mut col = fontique::Collection::new(fontique::CollectionOptions { shared: false, system_fonts: true });
+    let fam = col.family_by_name(family)?;
+    let font = fam.match_font(FontWidth::NORMAL, FontStyle::Normal, FontWeight::new(weight), false)?;
+    let blob = font.load(None)?;
+    let mut fd = egui::FontData::from_blob(std::sync::Arc::new(blob), font.index());
+    if font.has_weight_axis() {
+        fd.tweak.coords.push("wght", weight);
+    }
+    Some(fd)
 }
 
 /// Medium weight font (titles, strong labels).

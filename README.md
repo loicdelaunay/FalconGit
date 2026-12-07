@@ -144,6 +144,18 @@ claude mcp add falcongit -- "C:\Program Files\FalconGit\FalconGit.exe" --mcp
 Le dépôt utilisé est, dans l'ordre : l'argument `repo` de l'outil, `--repo <chemin>`, le répertoire courant
 du client, puis l'onglet actif de FalconGit. Options : `--read-only`, `--allow-destructive`.
 
+### Polices et rendu (Préférences → Fonts & rendering)
+- **Police de l'interface** et **police du code** (diff, blame, merge tool, éditeur, terminal) : polices intégrées
+  ou n'importe quelle police installée sur le système (liste avec recherche et suggestions : Segoe UI, Inter,
+  JetBrains Mono, Cascadia Code, Consolas, Fira Code, SF Mono…), graisse Regular / Medium
+- **Hinting** (Off / Light / Normal / Full), **contraste du texte** (Auto / Thin / Bold / gamma personnalisé),
+  positionnement sous-pixel, alignement du texte sur les pixels — avec aperçu en direct
+- **Anticrénelage** des formes (activable, largeur du bord réglable), alignement des traits sur les pixels,
+  **MSAA** 2× / 4× / 8×, **VSync**, dithering, accélération GPU (préférée / requise / logicielle)
+- Si les options GPU empêchent le démarrage (MSAA non supporté…), FalconGit se relance avec les valeurs par défaut
+- Les icônes Material Symbols sont placées dans la zone d'usage privé supplémentaire (U+F0000+) pour ne pas
+  entrer en conflit avec les polices système qui utilisent la zone privée du BMP (Inter, Nerd Fonts…)
+
 ### Divers
 Barre de titre fusionnée avec les onglets (réduire / agrandir / fermer, déplacement et redimensionnement de la
 fenêtre). Palette de commandes floue (**Ctrl+P** : commandes, branches, fichiers, dépôts récents), **terminal intégré**

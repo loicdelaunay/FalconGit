@@ -66,7 +66,7 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
             });
         });
         ui.label(
-            RichText::new("Newest commit on top. Keys on a hovered row: P pick · R reword · S squash · F fixup · D drop. Drag \u{e945} or use \u{e316}\u{e313} to reorder.")
+            RichText::new("Newest commit on top. Keys on a hovered row: P pick · R reword · S squash · F fixup · D drop. Drag \u{f0945} or use \u{f0316}\u{f0313} to reorder.")
                 .size(11.0)
                 .color(pal.text_weak),
         );
@@ -94,7 +94,7 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
             ui.painter().rect_filled(egui::Rect::from_min_size(rect.min, Vec2::new(4.0, rect.height())), CornerRadius::ZERO, action_color(item.action, &pal));
             child.vertical(|ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("\u{e945}").color(pal.text_weak));
+                    ui.label(RichText::new("\u{f0945}").color(pal.text_weak));
                     for a in RebaseAction::ALL {
                         let sel = item.action == a;
                         let txt = RichText::new(&a.label()[..1]).strong().color(if sel { Color32::WHITE } else { pal.text_weak });
@@ -112,13 +112,13 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
                     ui.label(text);
                     ui.label(RichText::new(&item.author).size(11.0).color(pal.text_weak));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if vi + 1 < n && ui.small_button("\u{e313}").clicked() {
+                        if vi + 1 < n && ui.small_button("\u{f0313}").clicked() {
                             swap = Some((i, i - 1));
                         }
-                        if vi > 0 && ui.small_button("\u{e316}").clicked() {
+                        if vi > 0 && ui.small_button("\u{f0316}").clicked() {
                             swap = Some((i, i + 1));
                         }
-                        if item.action == RebaseAction::Reword && s.editing != Some(i) && ui.small_button("\u{f097} message").clicked() {
+                        if item.action == RebaseAction::Reword && s.editing != Some(i) && ui.small_button("\u{f1097} message").clicked() {
                             s.editing = Some(i);
                         }
                     });

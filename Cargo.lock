@@ -860,6 +860,7 @@ dependencies = [
  "egui",
  "egui_extras",
  "embed-resource",
+ "fontique",
  "fuzzy-matcher",
  "git2",
  "image",

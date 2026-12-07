@@ -55,8 +55,8 @@ pub fn show(w: &mut WelcomeState, ui: &mut Ui, cx: &mut Ctx, busy: &[Busy]) {
             ui.add_space(22.0);
             for (page, label) in [
                 (WelcomePage::Home, format!("{}  Open / Recent", icon::FOLDER)),
-                (WelcomePage::Clone, "\u{f090}  Clone".to_string()),
-                (WelcomePage::Init, "\u{e2cc}  Init".to_string()),
+                (WelcomePage::Clone, "\u{f1090}  Clone".to_string()),
+                (WelcomePage::Init, "\u{f02cc}  Init".to_string()),
             ] {
                 let b = egui::Button::selectable(w.page == page, RichText::new(label).size(14.5)).min_size(Vec2::new(ui.available_width(), 34.0));
                 if ui.add(b).clicked() {
@@ -96,10 +96,10 @@ fn home(w: &mut WelcomeState, ui: &mut Ui, cx: &mut Ctx) {
                 cx.actions.push(Action::OpenRepo(p.to_string_lossy().to_string()));
             }
         }
-        if ui.add(egui::Button::new(RichText::new("\u{f090} Clone a repository").size(14.0)).min_size(Vec2::new(200.0, 34.0))).clicked() {
+        if ui.add(egui::Button::new(RichText::new("\u{f1090} Clone a repository").size(14.0)).min_size(Vec2::new(200.0, 34.0))).clicked() {
             w.page = WelcomePage::Clone;
         }
-        if ui.add(egui::Button::new(RichText::new("\u{e2cc} Start a local repository").size(14.0)).min_size(Vec2::new(220.0, 34.0))).clicked() {
+        if ui.add(egui::Button::new(RichText::new("\u{f02cc} Start a local repository").size(14.0)).min_size(Vec2::new(220.0, 34.0))).clicked() {
             w.page = WelcomePage::Init;
         }
     });
@@ -185,7 +185,7 @@ fn clone_page(w: &mut WelcomeState, ui: &mut Ui, cx: &mut Ctx) {
     ui.add_space(8.0);
     let exists = std::path::Path::new(&full).exists() && std::fs::read_dir(&full).map(|mut d| d.next().is_some()).unwrap_or(false);
     if exists {
-        ui.label(RichText::new("\u{f083} The destination folder already exists and is not empty").color(pal.warn));
+        ui.label(RichText::new("\u{f1083} The destination folder already exists and is not empty").color(pal.warn));
     }
     let can = !w.clone_url.trim().is_empty() && !w.clone_name.trim().is_empty() && !exists;
     if ui.add_enabled(can, egui::Button::new(RichText::new("Clone the repo!").strong().color(egui::Color32::WHITE)).fill(pal.accent).min_size(Vec2::new(180.0, 32.0))).clicked() {

@@ -21,6 +21,109 @@ pub enum DiffMode {
     Split,
 }
 
+/// Glyph outline grid-fitting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum Hinting {
+    /// smooth, unhinted outlines (closest to macOS)
+    Off,
+    /// vertical snapping only, keeps the font's proportions
+    Light,
+    /// default egui hinting
+    #[default]
+    Normal,
+    /// also snaps horizontally: crispest stems on low-DPI screens
+    Full,
+}
+
+/// How glyph coverage is turned into opacity (perceived text weight / contrast).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum TextContrast {
+    /// best default for the current theme
+    #[default]
+    Auto,
+    /// thin, raw coverage
+    Thin,
+    /// heavier, sharper edges
+    Bold,
+    /// custom gamma (see `RenderSettings::text_gamma`)
+    Custom,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum HwAccel {
+    #[default]
+    Preferred,
+    Required,
+    Off,
+}
+
+/// Font and rendering options (Preferences → Fonts & rendering).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct RenderSettings {
+    /// interface font family; empty = built-in Google Sans Flex
+    pub ui_font: String,
+    /// code font family (diffs, blame, editor, terminal); empty = built-in Hack
+    pub mono_font: String,
+    /// use the medium weight for normal interface text
+    pub ui_medium: bool,
+    pub hinting: Hinting,
+    /// render glyphs at fractional pixel positions (even spacing, softer text)
+    pub subpixel_positioning: bool,
+    pub contrast: TextContrast,
+    /// gamma used with `TextContrast::Custom` (< 1 = bolder, > 1 = thinner)
+    pub text_gamma: f32,
+    /// snap text to whole pixels
+    pub snap_text: bool,
+    /// anti-alias the edges of shapes (feathering)
+    pub antialiasing: bool,
+    /// width of the anti-aliased edge, in physical pixels
+    pub aa_width: f32,
+    /// snap lines and rectangles to the pixel grid (crisper 1 px borders)
+    pub snap_shapes: bool,
+    /// GPU multisampling (0, 2, 4, 8) - applied at next start
+    pub msaa: u16,
+    /// wait for the screen refresh before presenting - applied at next start
+    pub vsync: bool,
+    /// dithering against colour banding - applied at next start
+    pub dithering: bool,
+    /// GPU acceleration - applied at next start
+    pub hw_accel: HwAccel,
+}
+
+impl Default for RenderSettings {
+    fn default() -> Self {
+        Self {
+            ui_font: String::new(),
+            mono_font: String::new(),
+            ui_medium: false,
+            hinting: Hinting::Normal,
+            subpixel_positioning: false,
+            contrast: TextContrast::Auto,
+            text_gamma: 0.8,
+            snap_text: true,
+            antialiasing: true,
+            aa_width: 1.0,
+            snap_shapes: true,
+            msaa: 0,
+            vsync: true,
+            dithering: true,
+            hw_accel: HwAccel::Preferred,
+        }
+    }
+}
+
+impl RenderSettings {
+    /// Options that need a restart (window / GPU context creation).
+    pub fn startup_key(&self) -> (u16, bool, bool, HwAccel) {
+        (self.msaa, self.vsync, self.dithering, self.hw_accel)
+    }
+    /// Options that need the fonts to be reinstalled.
+    pub fn fonts_key(&self) -> (String, String, bool, Hinting) {
+        (self.ui_font.clone(), self.mono_font.clone(), self.ui_medium, self.hinting)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum DateStyle {
     #[default]
@@ -252,6 +355,7 @@ pub struct Settings {
     pub file_tree_view: bool,
     /// hide whitespace / line-ending / mode-only changes (file lists) and ignore whitespace in diffs
     pub ignore_whitespace: bool,
+    pub render: RenderSettings,
     pub view_all_files: bool,
     pub detail_open: bool,
     pub commit_summary_limit: usize,
@@ -320,6 +424,7 @@ impl Default for Settings {
             sidebar_collapsed: false,
             file_tree_view: true,
             ignore_whitespace: false,
+            render: RenderSettings::default(),
             view_all_files: false,
             detail_open: true,
             commit_summary_limit: 72,
@@ -359,6 +464,11 @@ impl Settings {
                     st.profiles.push(Profile { name: "Default".into(), ..Default::default() });
                 }
                 st.zoom = st.zoom.clamp(0.5, 3.0);
+                st.render.aa_width = st.render.aa_width.clamp(0.25, 3.0);
+                st.render.text_gamma = st.render.text_gamma.clamp(0.2, 3.0);
+                if ![0, 2, 4, 8].contains(&st.render.msaa) {
+                    st.render.msaa = 0;
+                }
                 st
             }
             Err(_) => Settings::default(),

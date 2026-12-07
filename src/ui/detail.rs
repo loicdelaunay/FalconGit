@@ -828,7 +828,7 @@ fn commit_box(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
             }
         }
         if cx.settings.identity_for(&tab.path).is_none() && tab.info.as_ref().map(|i| !i.has_identity).unwrap_or(false) {
-            ui.label(RichText::new("\u{f083} No Git identity: set a name and e-mail in Preferences > Profiles").color(pal.warn).size(11.0));
+            ui.label(RichText::new("\u{f1083} No Git identity: set a name and e-mail in Preferences > Profiles").color(pal.warn).size(11.0));
         }
         let _ = Some(Selection::Wip);
     });

@@ -101,6 +101,11 @@ pub struct FalconApp {
     pub prefs: Option<ui::prefs::PrefsState>,
     pub global_busy: Vec<Busy>,
     pub applied_theme: Option<(ThemeChoice, f32)>,
+    /// render options currently applied to the context
+    pub applied_render: Option<crate::settings::RenderSettings>,
+    /// GPU options the window was created with (changes need a restart)
+    pub started_render: crate::settings::RenderSettings,
+    first_frame_done: bool,
     pub last_save_check: Instant,
     pub git_cli: bool,
     pub integ_cache: ui::integrations_ui::GlobalIntegrations,
@@ -116,7 +121,7 @@ impl FalconApp {
             let ctx = ctx.clone();
             git::remote::set_repaint_hook(move || ctx.request_repaint());
         }
-        theme::install_fonts(&ctx);
+        let font_warnings = theme::install_fonts(&ctx, &settings.render);
         ctx.set_visuals_of(egui::Theme::Dark, theme::visuals(&theme::palette(true)));
         ctx.set_visuals_of(egui::Theme::Light, theme::visuals(&theme::palette(false)));
         ctx.all_styles_mut(|s| {
@@ -125,6 +130,8 @@ impl FalconApp {
             s.spacing.interact_size.y = 24.0;
             s.interaction.selectable_labels = false;
         });
+        theme::apply_render(&ctx, &settings.render);
+        let applied_render = Some(settings.render.clone());
 
         let mut app = Self {
             saved_settings: settings.clone(),
@@ -140,12 +147,21 @@ impl FalconApp {
             prefs: None,
             global_busy: Vec::new(),
             applied_theme: None,
+            started_render: applied_render.clone().unwrap_or_default(),
+            applied_render,
+            first_frame_done: false,
             last_save_check: Instant::now(),
             git_cli: git::cli::git_available(),
             integ_cache: Default::default(),
             updater: Default::default(),
         };
         // restore tabs; a path given on the command line opens too
+        for w in font_warnings {
+            app.toasts.error(w);
+        }
+        if crate::RENDER_RESET.load(std::sync::atomic::Ordering::Relaxed) {
+            app.toasts.error("The last start failed with the chosen GPU options (multisampling / hardware acceleration): they were reset to their defaults.");
+        }
         let mut to_open: Vec<String> = app.settings.open_tabs.clone();
         if let Some(arg) = std::env::args().nth(1) {
             if let Ok(p) = git::repo::discover(&arg) {
@@ -387,6 +403,23 @@ impl FalconApp {
             .collect();
         self.settings.open_tabs = tabs;
         self.settings.active_tab = self.active;
+    }
+
+    /// Re-applies fonts / text / anti-aliasing options after they changed in the preferences.
+    fn apply_render_settings(&mut self, ctx: &egui::Context) {
+        if self.applied_render.as_ref() == Some(&self.settings.render) {
+            return;
+        }
+        let r = self.settings.render.clone();
+        let fonts_changed = self.applied_render.as_ref().is_none_or(|a| a.fonts_key() != r.fonts_key());
+        if fonts_changed {
+            for w in theme::install_fonts(ctx, &r) {
+                self.toasts.error(w);
+            }
+        }
+        theme::apply_render(ctx, &r);
+        self.applied_render = Some(r);
+        ctx.request_repaint();
     }
 
     fn apply_theme(&mut self, ctx: &egui::Context) {
@@ -711,12 +744,18 @@ impl eframe::App for FalconApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.pump_messages();
         self.apply_theme(ctx);
+        self.apply_render_settings(ctx);
         self.timers(ctx);
         ui::update_ui::tick(self, ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if !self.first_frame_done {
+            // the GPU options worked: forget the start-up probe
+            self.first_frame_done = true;
+            let _ = std::fs::remove_file(crate::render_probe_path());
+        }
         ui::shell::edge_resize(&ctx);
         crate::avatars::set_enabled(self.settings.gravatar);
         self.shortcuts(&ctx);

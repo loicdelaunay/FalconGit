@@ -303,7 +303,7 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
         }
         // ------------------------------------------------------------- GIT FLOW
         if let Some(flow) = &info.gitflow {
-            if section(tab, ui, "gitflow", "\u{ebac}  GIT FLOW", 0, &pal, None).0 {
+            if section(tab, ui, "gitflow", "\u{f0bac}  GIT FLOW", 0, &pal, None).0 {
                 ui.spacing_mut().item_spacing.y = 4.0;
                 ui.horizontal_wrapped(|ui| {
                     ui.add_space(12.0);

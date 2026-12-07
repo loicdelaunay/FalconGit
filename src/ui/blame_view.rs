@@ -293,7 +293,7 @@ fn blame_header(ui: &mut Ui, pal: &crate::theme::Palette, path: &str, sub: Optio
                 ui.label(RichText::new(format!("at {s}")).color(pal.text_weak));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("\u{e5cd}").on_hover_text("Close (Esc)").clicked() {
+                if ui.button("\u{f05cd}").on_hover_text("Close (Esc)").clicked() {
                     *close = true;
                 }
                 widgets::segmented(ui, blame, &[(true, widgets::icon::BLAME, "Blame"), (false, widgets::icon::FILE, "File")], pal);
@@ -313,7 +313,7 @@ fn header(ui: &mut Ui, pal: &crate::theme::Palette, title: &str, sub: Option<Str
                 ui.label(RichText::new(format!("at {s}")).color(pal.text_weak));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("\u{e5cd}").on_hover_text("Close (Esc)").clicked() {
+                if ui.button("\u{f05cd}").on_hover_text("Close (Esc)").clicked() {
                     *close = true;
                 }
             });
