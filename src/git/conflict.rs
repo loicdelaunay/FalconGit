@@ -65,41 +65,166 @@ pub fn has_markers(text: &str) -> bool {
     text.lines().any(|l| l.starts_with("<<<<<<<")) && text.lines().any(|l| l.starts_with(">>>>>>>"))
 }
 
+/// Where a line of the merge output comes from (used to colour the output panel).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Origin {
+    Common,
+    Ours,
+    Theirs,
+    Base,
+    Marker,
+    /// typed by hand in the output
+    Edited,
+}
+
+/// Text and per-line origins produced by one conflict for a given choice.
+fn piece(seg: &Segment, choice: Choice, out: &mut String, origins: &mut Vec<Origin>) {
+    let push = |out: &mut String, origins: &mut Vec<Origin>, v: &Vec<String>, o: Origin| {
+        for l in v {
+            out.push_str(l);
+            origins.push(o);
+        }
+    };
+    match seg {
+        Segment::Common(lines) => push(out, origins, lines, Origin::Common),
+        Segment::Conflict { ours, base, theirs, ours_label, theirs_label } => match choice {
+            Choice::Ours => push(out, origins, ours, Origin::Ours),
+            Choice::Theirs => push(out, origins, theirs, Origin::Theirs),
+            Choice::Base => push(out, origins, base, Origin::Base),
+            Choice::OursThenTheirs => {
+                push(out, origins, ours, Origin::Ours);
+                push(out, origins, theirs, Origin::Theirs);
+            }
+            Choice::TheirsThenOurs => {
+                push(out, origins, theirs, Origin::Theirs);
+                push(out, origins, ours, Origin::Ours);
+            }
+            Choice::Unresolved => {
+                out.push_str(&format!("<<<<<<< {ours_label}\n"));
+                origins.push(Origin::Marker);
+                push(out, origins, ours, Origin::Ours);
+                out.push_str("=======\n");
+                origins.push(Origin::Marker);
+                push(out, origins, theirs, Origin::Theirs);
+                out.push_str(&format!(">>>>>>> {theirs_label}\n"));
+                origins.push(Origin::Marker);
+            }
+        },
+    }
+}
+
+/// Text of one conflict for a given choice.
+pub fn render_piece(seg: &Segment, choice: Choice) -> String {
+    let mut out = String::new();
+    piece(seg, choice, &mut out, &mut Vec::new());
+    out
+}
+
 /// Builds the output text from the segments and per-conflict choices.
 pub fn render(segments: &[Segment], choices: &[Choice]) -> String {
+    render_with_origins(segments, choices).0
+}
+
+/// Like [`render`], also returning where each output line comes from.
+pub fn render_with_origins(segments: &[Segment], choices: &[Choice]) -> (String, Vec<Origin>) {
     let mut out = String::new();
+    let mut origins = Vec::new();
     let mut ci = 0;
     for s in segments {
-        match s {
-            Segment::Common(lines) => lines.iter().for_each(|l| out.push_str(l)),
-            Segment::Conflict { ours, base, theirs, ours_label, theirs_label } => {
-                let c = choices.get(ci).copied().unwrap_or_default();
-                ci += 1;
-                let push = |out: &mut String, v: &Vec<String>| v.iter().for_each(|l| out.push_str(l));
-                match c {
-                    Choice::Ours => push(&mut out, ours),
-                    Choice::Theirs => push(&mut out, theirs),
-                    Choice::Base => push(&mut out, base),
-                    Choice::OursThenTheirs => {
-                        push(&mut out, ours);
-                        push(&mut out, theirs);
-                    }
-                    Choice::TheirsThenOurs => {
-                        push(&mut out, theirs);
-                        push(&mut out, ours);
-                    }
-                    Choice::Unresolved => {
-                        out.push_str(&format!("<<<<<<< {ours_label}\n"));
-                        push(&mut out, ours);
-                        out.push_str("=======\n");
-                        push(&mut out, theirs);
-                        out.push_str(&format!(">>>>>>> {theirs_label}\n"));
-                    }
-                }
+        let c = if matches!(s, Segment::Conflict { .. }) {
+            ci += 1;
+            choices.get(ci - 1).copied().unwrap_or_default()
+        } else {
+            Choice::Unresolved
+        };
+        piece(s, c, &mut out, &mut origins);
+    }
+    (out, origins)
+}
+
+/// Origins of the lines of an output edited by hand: lines identical to the
+/// pristine rendering keep their origin, the others are marked [`Origin::Edited`].
+pub fn origins_of(output: &str, segments: &[Segment], choices: &[Choice]) -> Vec<Origin> {
+    use similar::{capture_diff_slices, Algorithm, DiffOp};
+    let (pristine, porig) = render_with_origins(segments, choices);
+    let a: Vec<&str> = pristine.split_inclusive('\n').map(|l| l.trim_end_matches(['\n', '\r'])).collect();
+    let b: Vec<&str> = output.split_inclusive('\n').map(|l| l.trim_end_matches(['\n', '\r'])).collect();
+    if a == b {
+        return porig;
+    }
+    let mut out = vec![Origin::Edited; b.len()];
+    for op in capture_diff_slices(Algorithm::Myers, &a, &b) {
+        if let DiffOp::Equal { old_index, new_index, len } = op {
+            for k in 0..len {
+                out[new_index + k] = porig.get(old_index + k).copied().unwrap_or(Origin::Common);
             }
         }
     }
     out
+}
+
+/// Applies a new choice for conflict `idx` to an output that may have been edited by
+/// hand: only the text of that conflict is replaced, the rest of the edits are kept.
+/// Returns None when the conflict's current text can no longer be found.
+pub fn apply_choice(output: &str, segments: &[Segment], choices: &[Choice], idx: usize, new: Choice) -> Option<String> {
+    let mut expected = 0usize;
+    let mut anchor: Option<&str> = None;
+    let mut ci = 0;
+    let mut target = None;
+    for s in segments {
+        match s {
+            Segment::Common(lines) => {
+                expected += lines.iter().map(|l| l.len()).sum::<usize>();
+                anchor = lines.last().map(|l| l.as_str());
+            }
+            Segment::Conflict { .. } => {
+                let c = choices.get(ci).copied().unwrap_or_default();
+                if ci == idx {
+                    target = Some((s, c));
+                    break;
+                }
+                expected += render_piece(s, c).len();
+                anchor = None;
+                ci += 1;
+            }
+        }
+    }
+    let (seg, old) = target?;
+    let old_piece = render_piece(seg, old);
+    let new_piece = render_piece(seg, new);
+    let closest = |needle: &str| -> Option<usize> {
+        let mut best: Option<usize> = None;
+        let mut from = 0;
+        while let Some(p) = output[from..].find(needle) {
+            let at = from + p;
+            if best.map(|b| at.abs_diff(expected) < b.abs_diff(expected)).unwrap_or(true) {
+                best = Some(at);
+            }
+            from = at + needle.len().max(1);
+            if from > output.len() {
+                break;
+            }
+        }
+        best
+    };
+    let at = if !old_piece.is_empty() {
+        closest(&old_piece)?
+    } else if let Some(a) = anchor.filter(|a| !a.trim().is_empty()) {
+        // nothing chosen yet for this conflict: insert right after the preceding common line
+        closest(a).map(|p| p + a.len())?
+    } else {
+        // snap the expected offset to a line start
+        let mut e = expected.min(output.len());
+        while !output.is_char_boundary(e) {
+            e -= 1;
+        }
+        output[..e].rfind('\n').map(|p| p + 1).unwrap_or(0)
+    };
+    let mut out = String::with_capacity(output.len() + new_piece.len());
+    out.push_str(&output[..at]);
+    out.push_str(&new_piece);
+    out.push_str(&output[at + old_piece.len()..]);
+    Some(out)
 }
 
 /// Builds segments from the three sides when the working file has no markers
@@ -180,6 +305,25 @@ mod tests {
         assert_eq!(s.len(), 3);
         assert_eq!(render(&s, &[Choice::Theirs]), "a\nc\nd\n");
         assert_eq!(render(&s, &[Choice::Unresolved]), t);
+    }
+    #[test]
+    fn choice_keeps_manual_edits() {
+        let t = "top\n<<<<<<< HEAD\nb\n=======\nc\n>>>>>>> feat\nmid\n<<<<<<< HEAD\nx\n=======\ny\n>>>>>>> feat\nend\n";
+        let s = parse(t);
+        let mut ch = vec![Choice::Unresolved; 2];
+        // hand edit at the top, then pick B for the first conflict and A for the second
+        let edited = t.replace("top\n", "top edited\n");
+        let o = apply_choice(&edited, &s, &ch, 0, Choice::Theirs).unwrap();
+        ch[0] = Choice::Theirs;
+        assert_eq!(o, "top edited\nc\nmid\n<<<<<<< HEAD\nx\n=======\ny\n>>>>>>> feat\nend\n");
+        let o = apply_choice(&o, &s, &ch, 1, Choice::OursThenTheirs).unwrap();
+        ch[1] = Choice::OursThenTheirs;
+        assert_eq!(o, "top edited\nc\nmid\nx\ny\nend\n");
+        let org = origins_of(&o, &s, &ch);
+        assert_eq!(org, vec![Origin::Edited, Origin::Theirs, Origin::Common, Origin::Ours, Origin::Theirs, Origin::Common]);
+        // switching back to "A" replaces only that block
+        let o = apply_choice(&o, &s, &ch, 0, Choice::Ours).unwrap();
+        assert_eq!(o, "top edited\nb\nmid\nx\ny\nend\n");
     }
     #[test]
     fn three_way() {

@@ -68,6 +68,11 @@ pub struct MergeToolState {
     pub choices: Vec<git::conflict::Choice>,
     pub output: String,
     pub output_edited: bool,
+    /// origin of each output line (cached, recomputed when the output or the choices change)
+    pub origins: Vec<git::conflict::Origin>,
+    pub origins_key: u64,
+    /// shown above the output (e.g. manual edits that had to be reset)
+    pub notice: Option<String>,
     pub ours_label: String,
     pub theirs_label: String,
     pub binary: bool,
