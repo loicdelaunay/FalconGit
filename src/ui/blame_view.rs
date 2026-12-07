@@ -9,7 +9,53 @@ use egui::{Align2, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Ui, Vec2};
 use git2::Oid;
 
 pub fn open_blame(tab: &mut RepoTab, cx: &mut Ctx, path: String, at: Option<Oid>) {
-    tab.view = CenterView::Blame(Box::new(BlameState { path: path.clone(), at, lines: None, error: None }));
+    open_view(tab, cx, path, at, true);
+}
+
+/// Shows the content of a file (at a commit, or in the working tree) — blame is one click away.
+pub fn open_file(tab: &mut RepoTab, cx: &mut Ctx, path: String, at: Option<Oid>) {
+    open_view(tab, cx, path, at, false);
+}
+
+fn open_view(tab: &mut RepoTab, cx: &mut Ctx, path: String, at: Option<Oid>, blame: bool) {
+    tab.view = CenterView::Blame(Box::new(BlameState { path: path.clone(), at, blame, lines: None, blame_requested: false, text: None, binary: false, error: None }));
+    load_text(tab, cx);
+    if blame {
+        load_blame(tab, cx);
+    }
+}
+
+fn load_text(tab: &mut RepoTab, cx: &mut Ctx) {
+    let CenterView::Blame(b) = &tab.view else { return };
+    let (path, at) = (b.path.clone(), b.at);
+    let repo = tab.path.clone();
+    let id = tab.id;
+    cx.jobs.spawn(id, move |_| {
+        let res = git2::Repository::open(&repo).map_err(anyhow::Error::from).and_then(|r| crate::git::diff::file_at(&r, at, &path));
+        Box::new(move |app: &mut FalconApp| {
+            if let Some(t) = app.tab_mut(id) {
+                if let CenterView::Blame(b) = &mut t.view {
+                    match res {
+                        Ok(bytes) if bytes.iter().take(8000).any(|c| *c == 0) => {
+                            b.binary = true;
+                            b.text = Some(vec![]);
+                        }
+                        Ok(bytes) => b.text = Some(String::from_utf8_lossy(&bytes).lines().map(|l| l.to_string()).collect()),
+                        Err(e) => b.error = Some(e.to_string()),
+                    }
+                }
+            }
+        })
+    });
+}
+
+fn load_blame(tab: &mut RepoTab, cx: &mut Ctx) {
+    let CenterView::Blame(b) = &mut tab.view else { return };
+    if b.blame_requested {
+        return;
+    }
+    b.blame_requested = true;
+    let (path, at) = (b.path.clone(), b.at);
     let repo = tab.path.clone();
     let id = tab.id;
     cx.jobs.spawn(id, move |_| {
@@ -71,13 +117,58 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
     let mut close = false;
     let mut select: Option<Oid> = None;
     let mut load: Option<(Oid, String)> = None;
+    let mut want_blame = false;
+    let mut history: Option<String> = None;
     match &mut tab.view {
         CenterView::Blame(b) => {
-            header(ui, &pal, &format!("Blame: {}", b.path), b.at.map(|o| o.to_string()[..7].to_string()), &mut close);
+            let sub = b.at.map(|o| o.to_string()[..7].to_string());
+            let mut mode = b.blame;
+            blame_header(ui, &pal, &b.path, sub, &mut mode, &mut close, &mut history);
+            if mode != b.blame {
+                b.blame = mode;
+                if mode && !b.blame_requested {
+                    want_blame = true;
+                }
+            }
+            let lang = crate::syntax::lang_for(&b.path);
             if let Some(e) = &b.error {
                 ui.label(RichText::new(e).color(pal.error));
+            } else if !b.blame {
+                match &b.text {
+                    Some(_) if b.binary => {
+                        ui.add_space(30.0);
+                        ui.vertical_centered(|ui| ui.label(RichText::new("Binary file").color(pal.text_weak)));
+                    }
+                    Some(text) => {
+                        let digits = text.len().max(1).to_string().len() as f32;
+                        let gutter = 16.0 + digits * 8.0;
+                        let char_w = ui.fonts_mut(|f| f.glyph_width(&FontId::monospace(12.5), 'M'));
+                        let max_chars = text.iter().map(|l| l.chars().count() + l.matches('\t').count() * 3).max().unwrap_or(0);
+                        let width = (gutter + 16.0 + max_chars as f32 * char_w + 40.0).max(ui.available_width());
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        egui::ScrollArea::both().id_salt("file_view").auto_shrink([false, false]).show_rows(ui, 18.0, text.len(), |ui, range| {
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            for i in range {
+                                let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 18.0), Sense::hover());
+                                if resp.hovered() {
+                                    ui.painter().rect_filled(rect, CornerRadius::ZERO, pal.hover);
+                                }
+                                ui.painter().text(Pos2::new(rect.left() + gutter, rect.center().y), Align2::RIGHT_CENTER, (i + 1).to_string(), FontId::monospace(11.0), pal.text_weak);
+                                let line = text[i].replace('\t', "    ");
+                                let mut job = egui::text::LayoutJob::default();
+                                for (a, z, c) in crate::syntax::highlight(&line, lang, pal.dark) {
+                                    job.append(&line[a..z], 0.0, egui::TextFormat::simple(FontId::monospace(12.5), c));
+                                }
+                                let g = ui.fonts_mut(|f| f.layout_job(job));
+                                ui.painter().galley(Pos2::new(rect.left() + gutter + 16.0, rect.center().y - g.size().y / 2.0), g, pal.text);
+                            }
+                        });
+                    }
+                    None => {
+                        ui.vertical_centered(|ui| ui.spinner());
+                    }
+                }
             } else if let Some(lines) = &b.lines {
-                let lang = crate::syntax::lang_for(&b.path);
                 let style = cx.settings.date_style;
                 ui.spacing_mut().item_spacing.y = 0.0;
                 egui::ScrollArea::both().auto_shrink([false, false]).show_rows(ui, 18.0, lines.len(), |ui, range| {
@@ -174,6 +265,13 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
     if let Some((oid, path)) = load {
         load_history_diff(tab, cx, oid, path);
     }
+    if want_blame {
+        load_blame(tab, cx);
+    }
+    if let Some(p) = history {
+        open_history(tab, cx, p);
+        return;
+    }
     if close {
         tab.view = CenterView::Graph;
     }
@@ -183,6 +281,28 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
             tab.graph_ui.scroll_to_row = Some(r);
         }
     }
+}
+
+/// Header of the file / blame view: path, revision, File|Blame toggle, history, close.
+fn blame_header(ui: &mut Ui, pal: &crate::theme::Palette, path: &str, sub: Option<String>, blame: &mut bool, close: &mut bool, history: &mut Option<String>) {
+    egui::Frame::new().fill(pal.panel).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(widgets::icon::FILE).color(pal.text_weak));
+            ui.label(RichText::new(path).strong());
+            if let Some(s) = sub {
+                ui.label(RichText::new(format!("at {s}")).color(pal.text_weak));
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("\u{e5cd}").on_hover_text("Close (Esc)").clicked() {
+                    *close = true;
+                }
+                widgets::segmented(ui, blame, &[(true, widgets::icon::BLAME, "Blame"), (false, widgets::icon::FILE, "File")], pal);
+                if ui.button(format!("{} History", widgets::icon::HISTORY)).on_hover_text("Commits that changed this file").clicked() {
+                    *history = Some(path.to_string());
+                }
+            });
+        });
+    });
 }
 
 fn header(ui: &mut Ui, pal: &crate::theme::Palette, title: &str, sub: Option<String>, close: &mut bool) {

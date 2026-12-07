@@ -44,7 +44,13 @@ pub struct DiffState {
 pub struct BlameState {
     pub path: String,
     pub at: Option<Oid>,
+    /// show the blame columns (false = plain file content)
+    pub blame: bool,
     pub lines: Option<Vec<BlameLine>>,
+    pub blame_requested: bool,
+    /// plain file content (None while loading)
+    pub text: Option<Vec<String>>,
+    pub binary: bool,
     pub error: Option<String>,
 }
 
@@ -257,6 +263,8 @@ pub struct RepoTab {
     pub show_terminal: bool,
     pub files_cache: Option<Vec<String>>,
     pub needs_diff_reload: bool,
+    /// open the merge tool on the first conflicted file (other than the given one) once the status shows it
+    pub pending_merge_tool: Option<(Instant, Option<String>)>,
 }
 
 pub fn identity_of(settings: &Settings, path: &str) -> Option<(String, String)> {
@@ -316,6 +324,7 @@ impl RepoTab {
             show_terminal: false,
             files_cache: None,
             needs_diff_reload: false,
+            pending_merge_tool: None,
         }
     }
 

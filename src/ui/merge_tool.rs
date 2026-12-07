@@ -217,17 +217,22 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
         tab.view = CenterView::Graph;
         tab.selection = Selection::Wip;
     }
+    let path_for_next = path.clone();
     if let Some(content) = save {
         tab.op(cx.jobs, "Resolve conflict", move |r, _| {
             crate::git::ops::resolve_conflict(r, &path, content.as_deref())?;
             Ok(Done { message: Some(format!("Resolved {path}")), select_wip: true, ..Default::default() })
         });
         tab.view = CenterView::Graph;
+        // continue with the next conflicted file, if any
+        tab.pending_merge_tool = Some((std::time::Instant::now(), Some(path_for_next.clone())));
     } else if let Some(ours) = take_side {
         tab.op(cx.jobs, "Resolve conflict", move |r, _| {
             crate::git::ops::resolve_take_side(r, &path, ours)?;
             Ok(Done { message: Some(format!("Resolved {path}")), select_wip: true, ..Default::default() })
         });
         tab.view = CenterView::Graph;
+        // continue with the next conflicted file, if any
+        tab.pending_merge_tool = Some((std::time::Instant::now(), Some(path_for_next.clone())));
     }
 }

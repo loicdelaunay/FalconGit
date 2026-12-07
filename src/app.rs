@@ -251,6 +251,10 @@ impl FalconApp {
                 if done.select_wip || done.conflicts {
                     tab.selection = Selection::Wip;
                 }
+                if done.conflicts {
+                    // GitKraken-like: jump straight into the conflict editor
+                    tab.pending_merge_tool = Some((std::time::Instant::now(), None));
+                }
                 if let Some(oid) = done.select {
                     tab.selection = Selection::Commit(oid);
                     tab.graph_ui.scroll_to_row = Some(0);

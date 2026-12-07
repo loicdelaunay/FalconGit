@@ -270,6 +270,18 @@ fn repo_view(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx, global_busy: &[crate:
             return;
         }
         state_banner(tab, ui, cx);
+        if let Some((since, skip)) = tab.pending_merge_tool.clone() {
+            if since.elapsed() > std::time::Duration::from_secs(15) {
+                tab.pending_merge_tool = None;
+            } else if let Some(f) = tab.status.conflicted.iter().find(|f| Some(&f.path) != skip.as_ref()) {
+                let path = f.path.clone();
+                tab.pending_merge_tool = None;
+                tab.selection = crate::tab::Selection::Wip;
+                super::merge_tool::open(tab, cx, path);
+            } else {
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+            }
+        }
         match &tab.view {
             CenterView::Graph => super::graph_view::show(tab, ui, cx),
             CenterView::Diff(_) => super::diff_view::show(tab, ui, cx),

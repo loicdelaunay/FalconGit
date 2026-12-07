@@ -325,7 +325,7 @@ fn file_list(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx, files: &[FileChange],
     let list = if at.is_some() { "c" } else { "r" };
     let open_file = |tab: &mut RepoTab, cx: &mut Ctx, f: &FileChange| {
         if f.kind == ChangeKind::Unchanged {
-            super::blame_view::open_blame(tab, cx, f.path.clone(), at);
+            super::blame_view::open_file(tab, cx, f.path.clone(), at);
         } else {
             tab.open_diff(src.clone(), f, false, cx.settings, cx.jobs);
         }
