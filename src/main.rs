@@ -9,6 +9,7 @@ mod git;
 mod integrations;
 mod jobs;
 mod mcp;
+mod native_text;
 mod secrets;
 mod settings;
 mod syntax;

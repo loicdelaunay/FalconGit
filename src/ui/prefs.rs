@@ -487,7 +487,7 @@ fn font_combo(ui: &mut Ui, id: &str, value: &mut String, builtin: &str, families
 }
 
 fn rendering_page(app: &mut FalconApp, ui: &mut Ui, st: &mut PrefsState, pal: &Palette) {
-    use crate::settings::{Hinting, HwAccel, RenderSettings, TextContrast};
+    use crate::settings::{Hinting, HwAccel, RenderSettings, TextContrast, TextEngine};
     let families = st.font_families.get_or_insert_with(crate::theme::system_font_families).clone();
     let started = app.started_render.clone();
     let r = &mut app.settings.render;
@@ -516,6 +516,23 @@ fn rendering_page(app: &mut FalconApp, ui: &mut Ui, st: &mut PrefsState, pal: &P
     });
     ui.add_space(8.0);
 
+    if cfg!(windows) {
+        ui.horizontal(|ui| {
+            if ui
+                .button(format!("{} Windows look", super::widgets::icon::COMPUTER))
+                .on_hover_text("Segoe UI + Cascadia Mono (or Consolas), rendered by Windows (DirectWrite, sharp): the same text as native Windows applications")
+                .clicked()
+            {
+                r.text_engine = TextEngine::DirectWriteSharp;
+                r.ui_font = "Segoe UI".into();
+                r.ui_medium = false;
+                r.mono_font = if families.iter().any(|f| f == "Cascadia Mono") { "Cascadia Mono".into() } else { "Consolas".into() };
+            }
+            ui.label(RichText::new("One click: native Windows fonts and text rendering").size(11.0).color(pal.text_weak));
+        });
+        ui.add_space(6.0);
+    }
+
     ui.label(RichText::new("Fonts").font(crate::theme::medium(14.5)));
     egui::Grid::new("fonts_grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
         ui.label("Interface font");
@@ -537,9 +554,34 @@ fn rendering_page(app: &mut FalconApp, ui: &mut Ui, st: &mut PrefsState, pal: &P
     ui.add_space(10.0);
 
     ui.label(RichText::new("Text rendering").font(crate::theme::medium(14.5)));
+    let native = r.text_engine.is_native();
     egui::Grid::new("text_grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
-        ui.label("Hinting").on_hover_text("Grid-fitting of glyph outlines to the pixel grid");
+        ui.label("Text engine").on_hover_text("Who draws the letters");
         ui.vertical(|ui| {
+            ui.add_enabled_ui(cfg!(windows), |ui| {
+                ui.horizontal(|ui| {
+                    ui.radio_value(&mut r.text_engine, TextEngine::Egui, "Built-in");
+                    ui.radio_value(&mut r.text_engine, TextEngine::DirectWriteSharp, "Windows — sharp");
+                    ui.radio_value(&mut r.text_engine, TextEngine::DirectWriteNatural, "Windows — natural");
+                });
+            });
+            let help = if !cfg!(windows) {
+                "The Windows engines (DirectWrite) are only available on Windows."
+            } else {
+                match r.text_engine {
+                    TextEngine::Egui => "FalconGit's own rasteriser, tuned with the options below. Same look on every OS.",
+                    TextEngine::DirectWriteSharp => "DirectWrite in GDI mode: whole-pixel sizes and letter positions, full hinting. Crispest, like classic Windows apps (Explorer, Office…). Best with hinted fonts such as Segoe UI, Consolas or Cascadia.",
+                    TextEngine::DirectWriteNatural => "DirectWrite natural rendering, like modern Windows apps (Settings, Windows Terminal): smoother shapes, more faithful spacing.",
+                }
+            };
+            ui.label(RichText::new(help).size(11.0).color(pal.text_weak));
+            if native {
+                ui.label(RichText::new("Uses your ClearType tuner gamma and contrast, with grayscale anti-aliasing.").size(11.0).color(pal.text_weak));
+            }
+        });
+        ui.end_row();
+        ui.add_enabled_ui(!native, |ui| ui.label("Hinting")).inner.on_hover_text(if native { "Handled by Windows with the Windows engines" } else { "Grid-fitting of glyph outlines to the pixel grid" });
+        ui.add_enabled_ui(!native, |ui| ui.vertical(|ui| {
             ui.horizontal(|ui| {
                 ui.radio_value(&mut r.hinting, Hinting::Off, "Off");
                 ui.radio_value(&mut r.hinting, Hinting::Light, "Light");
@@ -553,10 +595,10 @@ fn rendering_page(app: &mut FalconApp, ui: &mut Ui, st: &mut PrefsState, pal: &P
                 Hinting::Full => "Also snaps vertical stems horizontally: crispest text on low-DPI (100 %) screens.",
             };
             ui.label(RichText::new(help).size(11.0).color(pal.text_weak));
-        });
+        }));
         ui.end_row();
-        ui.label("Text contrast").on_hover_text("How the anti-aliased coverage of glyphs is turned into opacity (perceived weight)");
-        ui.vertical(|ui| {
+        ui.add_enabled_ui(!native, |ui| ui.label("Text contrast")).inner.on_hover_text(if native { "Handled by Windows with the Windows engines" } else { "How the anti-aliased coverage of glyphs is turned into opacity (perceived weight)" });
+        ui.add_enabled_ui(!native, |ui| ui.vertical(|ui| {
             ui.horizontal(|ui| {
                 ui.radio_value(&mut r.contrast, TextContrast::Auto, "Auto");
                 ui.radio_value(&mut r.contrast, TextContrast::Thin, "Thin");
@@ -573,10 +615,10 @@ fn rendering_page(app: &mut FalconApp, ui: &mut Ui, st: &mut PrefsState, pal: &P
                 };
                 ui.label(RichText::new(help).size(11.0).color(pal.text_weak));
             }
-        });
+        }));
         ui.end_row();
-        ui.label("Sub-pixel positioning");
-        ui.checkbox(&mut r.subpixel_positioning, "Even letter spacing (text is slightly softer)");
+        ui.add_enabled_ui(!native, |ui| ui.label("Sub-pixel positioning"));
+        ui.add_enabled_ui(!native, |ui| ui.checkbox(&mut r.subpixel_positioning, "Even letter spacing (text is slightly softer)"));
         ui.end_row();
         ui.label("Snap text to pixels");
         ui.checkbox(&mut r.snap_text, "Sharper text (recommended)");

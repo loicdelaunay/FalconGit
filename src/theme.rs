@@ -174,8 +174,26 @@ pub fn initials(name: &str) -> String {
 /// Installs the interface / code fonts (built-in or system), the Material Symbols icon font
 /// and text sizes. Returns warnings (e.g. a system font that could not be loaded).
 pub fn install_fonts(ctx: &egui::Context, r: &crate::settings::RenderSettings) -> Vec<String> {
+    use egui::{FontFamily, FontId, TextStyle};
+    let (defs, native, mut warnings) = font_definitions(r);
+    ctx.set_fonts(defs);
+    if let Err(e) = crate::native_text::install(ctx, native, if cfg!(windows) { r.text_engine } else { crate::settings::TextEngine::Egui }) {
+        warnings.push(e);
+    }
+    ctx.all_styles_mut(|s| {
+        s.text_styles.insert(TextStyle::Body, FontId::proportional(13.5));
+        s.text_styles.insert(TextStyle::Button, FontId::proportional(13.5));
+        s.text_styles.insert(TextStyle::Small, FontId::proportional(11.0));
+        s.text_styles.insert(TextStyle::Monospace, FontId::monospace(12.5));
+        s.text_styles.insert(TextStyle::Heading, FontId::new(17.0, FontFamily::Name("medium".into())));
+    });
+    warnings
+}
+
+/// The font definitions for `r`, the first font of each family (for native rendering) and warnings.
+pub fn font_definitions(r: &crate::settings::RenderSettings) -> (egui::FontDefinitions, Vec<crate::native_text::NativeFace>, Vec<String>) {
     use egui::epaint::text::{HintingTarget, SmoothHinting};
-    use egui::{FontData, FontDefinitions, FontFamily, FontId, TextStyle};
+    use egui::{FontData, FontDefinitions, FontFamily};
     use std::sync::Arc;
     let mut warnings = Vec::new();
     let mut defs = FontDefinitions::default();
@@ -233,15 +251,15 @@ pub fn install_fonts(ctx: &egui::Context, r: &crate::settings::RenderSettings) -
             *fd = Arc::new(f);
         }
     }
-    ctx.set_fonts(defs);
-    ctx.all_styles_mut(|s| {
-        s.text_styles.insert(TextStyle::Body, FontId::proportional(13.5));
-        s.text_styles.insert(TextStyle::Button, FontId::proportional(13.5));
-        s.text_styles.insert(TextStyle::Small, FontId::proportional(11.0));
-        s.text_styles.insert(TextStyle::Monospace, FontId::monospace(12.5));
-        s.text_styles.insert(TextStyle::Heading, FontId::new(17.0, FontFamily::Name("medium".into())));
-    });
-    warnings
+    // the first font of each family, for DirectWrite
+    let mut native = Vec::new();
+    for family in [FontFamily::Proportional, FontFamily::Monospace, FontFamily::Name("medium".into())] {
+        let Some(name) = defs.families.get(&family).and_then(|v| v.first()) else { continue };
+        let Some(data) = defs.font_data.get(name) else { continue };
+        let weight = if name == "ui-medium" || (name == "ui" && r.ui_medium) { 500.0 } else { 400.0 };
+        native.push(crate::native_text::NativeFace { family, data: (**data).clone(), weight });
+    }
+    (defs, native, warnings)
 }
 
 /// Applies the text rasterisation and shape anti-aliasing options.
@@ -253,7 +271,11 @@ pub fn apply_render(ctx: &egui::Context, r: &crate::settings::RenderSettings) {
             let t = &mut s.visuals.text_options;
             t.font_hinting = r.hinting != Hinting::Off;
             t.subpixel_binning = r.subpixel_positioning;
-            t.color_transfer_function = match r.contrast {
+            t.color_transfer_function = if r.text_engine.is_native() {
+                // DirectWrite glyphs come with Windows' own gamma / contrast correction
+                F::Off
+            } else {
+                match r.contrast {
                 TextContrast::Auto => {
                     if theme == egui::Theme::Dark {
                         F::DARK_MODE_DEFAULT
@@ -264,6 +286,7 @@ pub fn apply_render(ctx: &egui::Context, r: &crate::settings::RenderSettings) {
                 TextContrast::Thin => F::Off,
                 TextContrast::Bold => F::TwoCoverageMinusCoverageSq,
                 TextContrast::Custom => F::Gamma(r.text_gamma.clamp(0.2, 3.0)),
+                }
             };
         });
     }

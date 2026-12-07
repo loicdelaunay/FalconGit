@@ -149,6 +149,12 @@ du client, puis l'onglet actif de FalconGit. Options : `--read-only`, `--allow-d
 - **Police de l'interface** et **police du code** (diff, blame, merge tool, éditeur, terminal) : polices intégrées
   ou n'importe quelle police installée sur le système (liste avec recherche et suggestions : Segoe UI, Inter,
   JetBrains Mono, Cascadia Code, Consolas, Fira Code, SF Mono…), graisse Regular / Medium
+- **Moteur de texte** (Windows) : *Built-in* (rasteriseur egui, identique sur tous les OS), *Windows — sharp*
+  (DirectWrite en mode GDI : tailles et positions sur des pixels entiers, hinting complet, le rendu le plus net,
+  comme les applications Windows classiques) ou *Windows — natural* (DirectWrite naturel, comme les applications
+  Windows modernes). Les glyphes sont rendus par Windows avec le gamma et le contraste du réglage ClearType de
+  l'utilisateur (anticrénelage en niveaux de gris) ; bouton **Windows look** = Segoe UI + Cascadia Mono / Consolas
+  + moteur Windows en un clic
 - **Hinting** (Off / Light / Normal / Full), **contraste du texte** (Auto / Thin / Bold / gamma personnalisé),
   positionnement sous-pixel, alignement du texte sur les pixels — avec aperçu en direct
 - **Anticrénelage** des formes (activable, largeur du bord réglable), alignement des traits sur les pixels,

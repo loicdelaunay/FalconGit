@@ -49,6 +49,24 @@ pub enum TextContrast {
     Custom,
 }
 
+/// Who rasterises the glyphs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum TextEngine {
+    /// egui's own rasteriser (all platforms)
+    #[default]
+    Egui,
+    /// Windows: DirectWrite, GDI-style (whole-pixel sizes and advances, full grid fitting)
+    DirectWriteSharp,
+    /// Windows: DirectWrite, natural (symmetric) rendering like modern Windows apps
+    DirectWriteNatural,
+}
+
+impl TextEngine {
+    pub fn is_native(self) -> bool {
+        cfg!(windows) && self != TextEngine::Egui
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum HwAccel {
     #[default]
@@ -67,6 +85,8 @@ pub struct RenderSettings {
     pub mono_font: String,
     /// use the medium weight for normal interface text
     pub ui_medium: bool,
+    /// Windows: render text with DirectWrite instead of egui
+    pub text_engine: TextEngine,
     pub hinting: Hinting,
     /// render glyphs at fractional pixel positions (even spacing, softer text)
     pub subpixel_positioning: bool,
@@ -97,6 +117,7 @@ impl Default for RenderSettings {
             ui_font: String::new(),
             mono_font: String::new(),
             ui_medium: false,
+            text_engine: TextEngine::Egui,
             hinting: Hinting::Normal,
             subpixel_positioning: false,
             contrast: TextContrast::Auto,
@@ -119,8 +140,8 @@ impl RenderSettings {
         (self.msaa, self.vsync, self.dithering, self.hw_accel)
     }
     /// Options that need the fonts to be reinstalled.
-    pub fn fonts_key(&self) -> (String, String, bool, Hinting) {
-        (self.ui_font.clone(), self.mono_font.clone(), self.ui_medium, self.hinting)
+    pub fn fonts_key(&self) -> (String, String, bool, Hinting, TextEngine) {
+        (self.ui_font.clone(), self.mono_font.clone(), self.ui_medium, self.hinting, self.text_engine)
     }
 }
 

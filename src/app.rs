@@ -745,6 +745,7 @@ impl eframe::App for FalconApp {
         self.pump_messages();
         self.apply_theme(ctx);
         self.apply_render_settings(ctx);
+        crate::native_text::sync_theme(ctx);
         self.timers(ctx);
         ui::update_ui::tick(self, ctx);
     }

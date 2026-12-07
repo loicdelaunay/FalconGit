@@ -877,6 +877,7 @@ dependencies = [
  "ureq",
  "url",
  "vt100",
+ "windows",
  "windows-sys 0.61.2",
 ]
 

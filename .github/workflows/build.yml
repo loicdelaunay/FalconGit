@@ -27,6 +27,25 @@ jobs:
           git config --global user.email "ci@example.com"
       - run: cargo test --locked
 
+  text-check:
+    name: Text rendering check (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: text-check
+      # renders GDI (native reference), egui and DirectWrite text side by side
+      - name: Render text comparison
+        run: cargo test --locked native_text -- --nocapture --test-threads=1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: text-compare
+          path: target/text-compare.png
+          if-no-files-found: ignore
+
   build:
     name: Build ${{ matrix.name }}
     needs: test
