@@ -202,9 +202,11 @@ pub fn font_definitions(r: &crate::settings::RenderSettings) -> (egui::FontDefin
     let (regular, medium) = if r.ui_font.is_empty() {
         (builtin_regular(), builtin_medium())
     } else {
-        match (load_system_font(&r.ui_font, 400.0), load_system_font(&r.ui_font, 500.0)) {
-            (Some(a), b) => {
-                let b = b.unwrap_or_else(|| a.clone());
+        // families without a 500 weight (Segoe UI…) would fall back to Regular: use Semibold instead
+        let medium = load_system_font(&r.ui_font, 500.0).filter(|(_, w)| *w >= 450.0).or_else(|| load_system_font(&r.ui_font, 600.0).filter(|(_, w)| *w > 450.0));
+        match (load_system_font(&r.ui_font, 400.0), medium) {
+            (Some((a, _)), b) => {
+                let b = b.map(|(fd, _)| fd).unwrap_or_else(|| a.clone());
                 (a, b)
             }
             _ => {
@@ -226,7 +228,7 @@ pub fn font_definitions(r: &crate::settings::RenderSettings) -> (egui::FontDefin
     let mono = defs.families.entry(FontFamily::Monospace).or_default();
     if !r.mono_font.is_empty() {
         match load_system_font(&r.mono_font, 400.0) {
-            Some(fd) => {
+            Some((fd, _)) => {
                 defs.font_data.insert("code".into(), Arc::new(fd));
                 mono.insert(0, "code".into());
             }
@@ -314,7 +316,8 @@ pub fn system_font_families() -> Vec<String> {
 }
 
 /// Loads the face of a system font family closest to `weight` (400 regular, 500 medium).
-pub fn load_system_font(family: &str, weight: f32) -> Option<egui::FontData> {
+/// The font of `family` closest to `weight`, and the weight it was given (`weight` for variable fonts).
+pub fn load_system_font(family: &str, weight: f32) -> Option<(egui::FontData, f32)> {
     use fontique::{FontStyle, FontWeight, FontWidth};
     let mut col = fontique::Collection::new(fontique::CollectionOptions { shared: false, system_fonts: true });
     let fam = col.family_by_name(family)?;
@@ -323,8 +326,9 @@ pub fn load_system_font(family: &str, weight: f32) -> Option<egui::FontData> {
     let mut fd = egui::FontData::from_blob(std::sync::Arc::new(blob), font.index());
     if font.has_weight_axis() {
         fd.tweak.coords.push("wght", weight);
+        return Some((fd, weight));
     }
-    Some(fd)
+    Some((fd, font.weight().value()))
 }
 
 /// Medium weight font (titles, strong labels).
