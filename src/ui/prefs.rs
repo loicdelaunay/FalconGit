@@ -18,6 +18,7 @@ pub enum Page {
     Editor,
     Shortcuts,
     Mcp,
+    Advanced,
     About,
 }
 
@@ -31,6 +32,8 @@ pub struct PrefsState {
     pub font_families: Option<Vec<String>>,
     pub ui_font_filter: String,
     pub mono_font_filter: String,
+    /// graphics cards of the machine (listed when the Advanced page is first shown)
+    pub gpus: Option<crate::gpu::GpuList>,
 }
 
 pub fn show(app: &mut FalconApp, ctx: &egui::Context, pal: &Palette) {
@@ -57,6 +60,7 @@ pub fn show(app: &mut FalconApp, ctx: &egui::Context, pal: &Palette) {
                         (Page::Editor, "Editor & Tools"),
                         (Page::Shortcuts, "Keyboard shortcuts"),
                         (Page::Mcp, "MCP server"),
+                        (Page::Advanced, "Advanced"),
                         (Page::About, "About"),
                     ] {
                         if ui.add_sized([150.0, 26.0], egui::Button::selectable(st.page == p, label)).clicked() {
@@ -77,6 +81,7 @@ pub fn show(app: &mut FalconApp, ctx: &egui::Context, pal: &Palette) {
                         Page::Editor => editor(app, ui, pal),
                         Page::Shortcuts => shortcuts(ui, pal),
                         Page::Mcp => mcp_page(app, ui, pal),
+                        Page::Advanced => advanced_page(app, ui, &mut st, pal),
                         Page::About => {
                             about(ui, pal, app.git_cli);
                             super::update_ui::prefs_section(app, ui, pal);
@@ -487,7 +492,7 @@ fn font_combo(ui: &mut Ui, id: &str, value: &mut String, builtin: &str, families
 }
 
 fn rendering_page(app: &mut FalconApp, ui: &mut Ui, st: &mut PrefsState, pal: &Palette) {
-    use crate::settings::{Hinting, HwAccel, RenderSettings, TextContrast, TextEngine};
+    use crate::settings::{Hinting, RenderSettings, TextContrast, TextEngine};
     let families = st.font_families.get_or_insert_with(crate::theme::system_font_families).clone();
     let started = app.started_render.clone();
     let r = &mut app.settings.render;
@@ -650,42 +655,14 @@ fn rendering_page(app: &mut FalconApp, ui: &mut Ui, st: &mut PrefsState, pal: &P
     });
     ui.add_space(10.0);
 
-    ui.label(RichText::new("Performance").font(crate::theme::medium(14.5)));
-    egui::Grid::new("perf_grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
-        ui.label("VSync ⟳");
-        ui.checkbox(&mut r.vsync, "Sync with the screen refresh (no tearing, lower GPU use)");
-        ui.end_row();
-        ui.label("Dithering ⟳");
-        ui.checkbox(&mut r.dithering, "Avoid colour banding in gradients");
-        ui.end_row();
-        ui.label("GPU acceleration ⟳");
-        ui.horizontal(|ui| {
-            ui.radio_value(&mut r.hw_accel, HwAccel::Preferred, "Preferred");
-            ui.radio_value(&mut r.hw_accel, HwAccel::Required, "Required");
-            ui.radio_value(&mut r.hw_accel, HwAccel::Off, "Off (software)");
-        });
-        ui.end_row();
-    });
-    ui.label(RichText::new("If FalconGit fails to start with these GPU options, they are reset automatically at the next start.").size(11.0).color(pal.text_weak));
+    ui.label(RichText::new(format!("{} Graphics card, GPU acceleration, VSync and dithering: Preferences › Advanced.", super::widgets::icon::INFO)).size(11.5).color(pal.text_weak));
     ui.add_space(10.0);
 
-    let restart_needed = r.startup_key() != started.startup_key();
     ui.horizontal(|ui| {
         if ui.button("Reset to defaults").clicked() {
             app.settings.render = RenderSettings::default();
         }
-        if restart_needed {
-            ui.label(RichText::new(format!("{} GPU options changed: restart to apply", super::widgets::icon::WARN)).color(pal.warn));
-            if ui.button("Restart now").clicked() {
-                app.settings.save();
-                if let Ok(exe) = std::env::current_exe() {
-                    match crate::updater::relaunch(&exe) {
-                        Ok(()) => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
-                        Err(e) => app.toasts.error(format!("Cannot restart: {e:#}")),
-                    }
-                }
-            }
-        }
+        restart_banner(app, ui, &started, pal);
     });
 }
 
@@ -755,4 +732,81 @@ fn about(ui: &mut Ui, pal: &Palette, git_cli: bool) {
     ui.label(format!("libgit2 {maj}.{min}.{rev} — https: {} — ssh: {}", v.https(), v.ssh()));
     ui.label(format!("System git: {}", if git_cli { "available" } else { "not found" }));
     ui.label(format!("Settings: {}", crate::settings::config_dir().display()));
+}
+
+/// "GPU options changed: restart to apply" with a Restart button.
+fn restart_banner(app: &mut FalconApp, ui: &mut Ui, started: &crate::settings::RenderSettings, pal: &Palette) {
+    if app.settings.render.startup_key() == started.startup_key() {
+        return;
+    }
+    ui.label(RichText::new(format!("{} GPU options changed: restart to apply", super::widgets::icon::WARN)).color(pal.warn));
+    if ui.button("Restart now").clicked() {
+        app.settings.save();
+        if let Ok(exe) = std::env::current_exe() {
+            match crate::updater::relaunch(&exe) {
+                Ok(()) => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
+                Err(e) => app.toasts.error(format!("Cannot restart: {e:#}")),
+            }
+        }
+    }
+}
+
+fn advanced_page(app: &mut FalconApp, ui: &mut Ui, st: &mut PrefsState, pal: &Palette) {
+    use crate::settings::{GpuPreference, HwAccel};
+    let gpus = st.gpus.get_or_insert_with(crate::gpu::list).clone();
+    let started = app.started_render.clone();
+    ui.heading("Advanced");
+    ui.label(RichText::new("Options marked ⟳ apply at the next start.").color(pal.text_weak));
+    ui.add_space(8.0);
+
+    ui.label(RichText::new("Graphics").font(crate::theme::medium(14.5)));
+    let r = &mut app.settings.render;
+    egui::Grid::new("gpu_grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+        ui.label("Graphics card ⟳");
+        ui.vertical(|ui| {
+            let hint = |n: &Option<String>| n.as_ref().map(|n| format!(" — {n}")).unwrap_or_default();
+            ui.radio_value(&mut r.gpu, GpuPreference::Auto, "Auto — let the system decide (default)");
+            ui.radio_value(&mut r.gpu, GpuPreference::HighPerformance, format!("High performance{}", hint(&gpus.high_performance)));
+            ui.radio_value(&mut r.gpu, GpuPreference::PowerSaving, format!("Power saving{}", hint(&gpus.power_saving)));
+            if let Some(cur) = &app.gpu_in_use {
+                ui.label(RichText::new(format!("In use now: {cur}")).size(11.5).color(pal.text));
+            }
+            if gpus.all.len() > 1 || (gpus.all.len() == 1 && app.gpu_in_use.is_none()) {
+                ui.label(RichText::new(format!("Graphics cards found: {}", gpus.all.join(", "))).size(11.0).color(pal.text_weak));
+            }
+            let note = if cfg!(windows) {
+                "Sets the FalconGit entry of Windows Settings › System › Display › Graphics. \
+                 On a laptop with two GPUs, Task Manager (GPU column) shows which one FalconGit uses."
+            } else if cfg!(target_os = "linux") {
+                "Uses PRIME offloading (DRI_PRIME, or the NVIDIA offload variables) unless they are already set."
+            } else {
+                "The system chooses the graphics card on this platform."
+            };
+            ui.label(RichText::new(note).size(11.0).color(pal.text_weak));
+        });
+        ui.end_row();
+        ui.label("GPU acceleration ⟳");
+        ui.horizontal(|ui| {
+            ui.radio_value(&mut r.hw_accel, HwAccel::Preferred, "Preferred");
+            ui.radio_value(&mut r.hw_accel, HwAccel::Required, "Required");
+            ui.radio_value(&mut r.hw_accel, HwAccel::Off, "Off (software)");
+        });
+        ui.end_row();
+        ui.label("VSync ⟳");
+        ui.checkbox(&mut r.vsync, "Sync with the screen refresh (no tearing, lower GPU use)");
+        ui.end_row();
+        ui.label("Dithering ⟳");
+        ui.checkbox(&mut r.dithering, "Avoid colour banding in gradients");
+        ui.end_row();
+    });
+    ui.label(RichText::new("If FalconGit fails to start with these GPU options, they are reset automatically at the next start.").size(11.0).color(pal.text_weak));
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        if ui.button("Reset graphics options").clicked() {
+            let d = crate::settings::RenderSettings::default();
+            let r = &mut app.settings.render;
+            (r.gpu, r.hw_accel, r.vsync, r.dithering) = (d.gpu, d.hw_accel, d.vsync, d.dithering);
+        }
+        restart_banner(app, ui, &started, pal);
+    });
 }

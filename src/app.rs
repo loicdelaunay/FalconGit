@@ -110,6 +110,8 @@ pub struct FalconApp {
     pub git_cli: bool,
     pub integ_cache: ui::integrations_ui::GlobalIntegrations,
     pub updater: ui::update_ui::Updater,
+    /// GPU the window renders with (OpenGL renderer string)
+    pub gpu_in_use: Option<String>,
 }
 
 impl FalconApp {
@@ -148,6 +150,7 @@ impl FalconApp {
             global_busy: Vec::new(),
             applied_theme: None,
             started_render: applied_render.clone().unwrap_or_default(),
+            gpu_in_use: cc.gl.as_deref().map(crate::gpu::current),
             applied_render,
             first_frame_done: false,
             last_save_check: Instant::now(),
@@ -160,7 +163,7 @@ impl FalconApp {
             app.toasts.error(w);
         }
         if crate::RENDER_RESET.load(std::sync::atomic::Ordering::Relaxed) {
-            app.toasts.error("The last start failed with the chosen GPU options (multisampling / hardware acceleration): they were reset to their defaults.");
+            app.toasts.error("The last start failed with the chosen GPU options (graphics card / multisampling / hardware acceleration): they were reset to their defaults.");
         }
         let mut to_open: Vec<String> = app.settings.open_tabs.clone();
         if let Some(arg) = std::env::args().nth(1) {

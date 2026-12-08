@@ -179,10 +179,22 @@ du client, puis l'onglet actif de FalconGit. Options : `--read-only`, `--allow-d
 - **Hinting** (Off / Light / Normal / Full), **contraste du texte** (Auto / Thin / Bold / gamma personnalisé),
   positionnement sous-pixel, alignement du texte sur les pixels — avec aperçu en direct
 - **Anticrénelage** des formes (activable, largeur du bord réglable), alignement des traits sur les pixels,
-  **MSAA** 2× / 4× / 8×, **VSync**, dithering, accélération GPU (préférée / requise / logicielle)
+  **MSAA** 2× / 4× / 8×
 - Si les options GPU empêchent le démarrage (MSAA non supporté…), FalconGit se relance avec les valeurs par défaut
 - Les icônes Material Symbols sont placées dans la zone d'usage privé supplémentaire (U+F0000+) pour ne pas
   entrer en conflit avec les polices système qui utilisent la zone privée du BMP (Inter, Nerd Fonts…)
+
+### Carte graphique (Préférences → Advanced)
+- **Carte graphique** : *Auto* (par défaut, le système choisit), *Haute performance* (GPU dédié) ou
+  *Économie d'énergie* (GPU intégré), avec le nom des cartes détectées et la carte réellement utilisée
+  (« In use now », lu depuis OpenGL)
+- Windows : FalconGit écrit le réglage graphique par application de Windows (Paramètres › Affichage ›
+  Graphiques, prioritaire sur le panneau NVIDIA / AMD) pour son exécutable ; *Auto* retire ce réglage s'il a été
+  posé par FalconGit. Linux : délestage PRIME (`DRI_PRIME`, ou les variables d'offload NVIDIA), sauf si ces
+  variables sont déjà définies
+- **Accélération GPU** (préférée / requise / logicielle), **VSync**, dithering et un bouton de réinitialisation
+  des options graphiques ; tout s'applique au prochain démarrage (bouton « Restart now »), et les options sont
+  remises par défaut automatiquement si FalconGit ne démarre plus avec
 
 ### Divers
 Barre de titre fusionnée avec les onglets (réduire / agrandir / fermer, déplacement et redimensionnement de la
@@ -252,6 +264,7 @@ src/
 ├── mcp.rs               serveur MCP (stdio) : outils git, diagnostic, résolution de conflits
 ├── updater.rs           mises à jour depuis les releases GitHub
 ├── avatars.rs           avatars Gravatar / GitHub (téléchargement, cache disque, textures)
+├── gpu.rs               choix de la carte graphique (préférence Windows / PRIME Linux), détection des GPU
 ├── syntax.rs            coloration syntaxique légère des diffs et du blame
 ├── git/                 couche Git (libgit2)
 │   ├── graph.rs         parcours des commits + layout des lanes O(n)

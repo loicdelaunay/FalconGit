@@ -9,6 +9,7 @@ mod git;
 mod integrations;
 mod jobs;
 mod mcp;
+mod gpu;
 mod native_text;
 mod secrets;
 mod settings;
@@ -135,7 +136,7 @@ pub fn render_probe_path() -> std::path::PathBuf {
 }
 
 fn risky_render(r: &settings::RenderSettings) -> bool {
-    r.msaa > 0 || r.hw_accel != settings::HwAccel::Preferred
+    r.msaa > 0 || r.hw_accel != settings::HwAccel::Preferred || r.gpu != settings::GpuPreference::Auto
 }
 
 fn startup_render_settings() -> settings::RenderSettings {
@@ -147,9 +148,14 @@ fn startup_render_settings() -> settings::RenderSettings {
         if risky(&st.render) {
             st.render.msaa = 0;
             st.render.hw_accel = settings::HwAccel::Preferred;
+            st.render.gpu = settings::GpuPreference::Auto;
             st.save();
             RENDER_RESET.store(true, std::sync::atomic::Ordering::Relaxed);
         }
+    }
+    // graphics card choice, before the GPU context exists
+    if gpu::apply(st.render.gpu, &mut st.gpu_pref_written) {
+        st.save();
     }
     if risky(&st.render) {
         let _ = std::fs::create_dir_all(settings::config_dir());

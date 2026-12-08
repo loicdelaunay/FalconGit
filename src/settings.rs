@@ -68,6 +68,17 @@ impl TextEngine {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum GpuPreference {
+    /// let the system / driver decide
+    #[default]
+    Auto,
+    /// the discrete / most powerful GPU
+    HighPerformance,
+    /// the integrated / most efficient GPU
+    PowerSaving,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum HwAccel {
     #[default]
     Preferred,
@@ -109,6 +120,8 @@ pub struct RenderSettings {
     pub dithering: bool,
     /// GPU acceleration - applied at next start
     pub hw_accel: HwAccel,
+    /// graphics card to render with - applied at next start
+    pub gpu: GpuPreference,
 }
 
 impl Default for RenderSettings {
@@ -130,14 +143,15 @@ impl Default for RenderSettings {
             vsync: true,
             dithering: true,
             hw_accel: HwAccel::Preferred,
+            gpu: GpuPreference::Auto,
         }
     }
 }
 
 impl RenderSettings {
     /// Options that need a restart (window / GPU context creation).
-    pub fn startup_key(&self) -> (u16, bool, bool, HwAccel) {
-        (self.msaa, self.vsync, self.dithering, self.hw_accel)
+    pub fn startup_key(&self) -> (u16, bool, bool, HwAccel, GpuPreference) {
+        (self.msaa, self.vsync, self.dithering, self.hw_accel, self.gpu)
     }
     /// Options that need the fonts to be reinstalled.
     pub fn fonts_key(&self) -> (String, String, bool, Hinting, TextEngine) {
@@ -389,6 +403,8 @@ pub struct Settings {
     pub terminal_shell: String,
     pub check_updates: bool,
     pub skipped_version: String,
+    /// FalconGit wrote the Windows per-app GPU preference of its executable
+    pub gpu_pref_written: bool,
     /// GitHub token used to read releases of a private repository
     pub update_token: String,
     /// MCP server (`FalconGit --mcp`): allow commits, branches, merges...
@@ -459,6 +475,7 @@ impl Default for Settings {
             terminal_shell: String::new(),
             check_updates: true,
             skipped_version: String::new(),
+            gpu_pref_written: false,
             update_token: String::new(),
             mcp_allow_write: true,
             mcp_allow_network: true,
