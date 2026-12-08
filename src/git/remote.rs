@@ -424,9 +424,12 @@ pub fn push(
     set_upstream: bool,
     progress: &(dyn Fn(String) + Sync),
 ) -> Result<()> {
-    let spec = format!("{}refs/heads/{local_branch}:refs/heads/{remote_branch}", if force { "+" } else { "" });
+    // `local_branch` is a local branch, or any revision (a detached HEAD's commit)
+    let is_branch = repo.find_branch(local_branch, git2::BranchType::Local).is_ok();
+    let src = if is_branch { format!("refs/heads/{local_branch}") } else { local_branch.to_string() };
+    let spec = format!("{}{src}:refs/heads/{remote_branch}", if force { "+" } else { "" });
     push_refspecs(repo, cfg, remote, &[spec], progress)?;
-    if set_upstream {
+    if set_upstream && is_branch {
         let mut b = repo.find_branch(local_branch, git2::BranchType::Local)?;
         // the remote-tracking ref may not exist yet if fetch refspec is unusual
         let _ = b.set_upstream(Some(&format!("{remote}/{remote_branch}")));
@@ -437,10 +440,8 @@ pub fn push(
         }
     }
     // update remote tracking ref locally
-    if let Ok(local) = repo.find_branch(local_branch, git2::BranchType::Local) {
-        if let Some(oid) = local.get().target() {
-            let _ = repo.reference(&format!("refs/remotes/{remote}/{remote_branch}"), oid, true, "push");
-        }
+    if let Ok(c) = repo.revparse_single(&src).and_then(|o| o.peel_to_commit()) {
+        let _ = repo.reference(&format!("refs/remotes/{remote}/{remote_branch}"), c.id(), true, "push");
     }
     Ok(())
 }

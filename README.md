@@ -44,7 +44,10 @@ Le panneau se **replie** en une bande d'icônes avec compteurs (bouton en haut �
 Glisser-déposer d'une branche A sur une branche B dans le graphe : les actions dans le sens du geste
 viennent en premier (**Merge A into B** — en basculant sur B si besoin —, Rebase A onto B, Fast-forward
 B to A), puis le sens inverse, le rebase interactif, le **push vers la branche distante**, le reset et la
-pull request. Survoler les étiquettes d'un commit
+pull request. Une branche **distante** comme cible propose *Push A to origin/B* puis *Merge A into B*
+(dans la branche locale B, créée ou mise à jour depuis `origin/B`). L'étiquette **HEAD** d'un HEAD
+détaché se glisse aussi : push de ce commit vers une branche distante, merge ou fast-forward d'une
+branche locale ou distante. Survoler les étiquettes d'un commit
 déploie toutes ses branches/tags pour pouvoir glisser celle que l'on veut.
 
 ### Panneau de droite

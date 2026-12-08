@@ -184,7 +184,7 @@ pub fn show(tab: &mut RepoTab, ctx: &egui::Context, cx: &mut Ctx) {
             }
             TabDialog::ForcePush { remote, local, remote_branch } => {
                 ui.heading("Push rejected");
-                ui.label(format!("The remote branch {remote}/{remote_branch} has commits that are not in '{local}'."));
+                ui.label(format!("The remote branch {remote}/{remote_branch} has commits that are not in '{}'.", crate::tab::short_rev(local)));
                 ui.label("You can pull first to integrate them, or force push to overwrite the remote branch.");
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {

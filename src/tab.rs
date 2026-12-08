@@ -215,6 +215,8 @@ pub struct SidebarState {
 #[derive(Clone)]
 pub struct DropMenu {
     pub src: crate::git::RefLabel,
+    /// commit of the dragged label
+    pub src_oid: Oid,
     pub dst: crate::git::RefLabel,
     /// every ref label at the target commit
     pub dst_all: Vec<crate::git::RefLabel>,
@@ -1110,12 +1112,13 @@ impl RepoTab {
         }
     }
 
+    /// Pushes `local` (a local branch name, or any commit / revision) to `remote_branch` on `remote`.
     pub fn push_to(&mut self, jobs: &Jobs, settings: &Settings, remote: String, local: String, remote_branch: String, force: bool, set_upstream: bool) {
         let net = settings.net_config();
         self.op(jobs, if force { "Force push" } else { "Push" }, move |r, jc| {
             let p = |s: String| jc.progress(s);
             match git::remote::push(r, &net, &remote, &local, &remote_branch, force, set_upstream, &p) {
-                Ok(()) => Ok(Done::msg(format!("Pushed {local} to {remote}/{remote_branch}"))),
+                Ok(()) => Ok(Done::msg(format!("Pushed {} to {remote}/{remote_branch}", short_rev(&local)))),
                 Err(e) => {
                     let s = e.to_string();
                     if !force && (s.contains("rejected") || s.contains("non-fast-forward") || s.contains("fetch first")) {
@@ -1354,4 +1357,13 @@ fn oid_all_marker(oid: Oid) -> Oid {
     b[0] ^= 0xa5;
     b[19] ^= 0x5a;
     Oid::from_bytes(&b).unwrap_or(oid)
+}
+
+/// A full commit id shortened to 7 characters; anything else unchanged.
+pub fn short_rev(rev: &str) -> String {
+    if rev.len() == 40 && rev.chars().all(|c| c.is_ascii_hexdigit()) {
+        rev[..7].to_string()
+    } else {
+        rev.to_string()
+    }
 }
