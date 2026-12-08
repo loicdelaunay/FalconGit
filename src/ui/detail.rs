@@ -636,23 +636,24 @@ fn wip(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
                     }
                     let p = f.path.clone();
                     resp.context_menu(|ui| {
+                        let (ours, theirs) = side_names(ui, tab);
                         if ui.button("Open merge tool").clicked() {
                             super::merge_tool::open(tab, cx, p.clone());
                             ui.close();
                         }
-                        if ui.button("Take ours (current branch)").clicked() {
+                        if ui.button(format!("Take {ours}")).clicked() {
                             let p2 = p.clone();
                             tab.op(cx.jobs, "Resolve (ours)", move |r, _| {
                                 crate::git::ops::resolve_take_side(r, &p2, true)?;
-                                Ok(crate::tab::Done::msg(format!("Resolved {p2} with ours")))
+                                Ok(crate::tab::Done::msg(format!("Resolved {p2} with the current branch version")))
                             });
                             ui.close();
                         }
-                        if ui.button("Take theirs (incoming)").clicked() {
+                        if ui.button(format!("Take {theirs}")).clicked() {
                             let p2 = p.clone();
                             tab.op(cx.jobs, "Resolve (theirs)", move |r, _| {
                                 crate::git::ops::resolve_take_side(r, &p2, false)?;
-                                Ok(crate::tab::Done::msg(format!("Resolved {p2} with theirs")))
+                                Ok(crate::tab::Done::msg(format!("Resolved {p2} with the incoming version")))
                             });
                             ui.close();
                         }
@@ -832,4 +833,25 @@ fn commit_box(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
         }
         let _ = Some(Selection::Wip);
     });
+}
+
+/// "main (current branch)" / "feature/x (incoming)" for the conflict menu, cached for a moment.
+fn side_names(ui: &Ui, tab: &RepoTab) -> (String, String) {
+    let id = egui::Id::unique(("conflict_side_names", tab.id));
+    let now = ui.input(|i| i.time);
+    if let Some((t, names)) = ui.data(|d| d.get_temp::<(f64, (String, String))>(id)) {
+        if now - t < 2.0 {
+            return names;
+        }
+    }
+    let names = git2::Repository::open(&tab.path)
+        .map(|r| crate::git::ops::merge_sides(&r))
+        .map(|(o, t)| {
+            let ours = if o.name.is_empty() { tab.head_branch().unwrap_or("HEAD").to_string() } else { o.name };
+            let theirs = if t.name.is_empty() { "incoming".to_string() } else { t.name };
+            (format!("{ours} ({})", o.role), format!("{theirs} ({})", t.role))
+        })
+        .unwrap_or_else(|_| ("current branch".into(), "incoming".into()));
+    ui.data_mut(|d| d.insert_temp(id, (now, names.clone())));
+    names
 }

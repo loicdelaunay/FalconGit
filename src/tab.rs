@@ -75,11 +75,18 @@ pub struct MergeToolState {
     pub origins_key: u64,
     /// shown above the output (e.g. manual edits that had to be reset)
     pub notice: Option<String>,
-    pub ours_label: String,
-    pub theirs_label: String,
+    /// current branch side ("ours") and incoming side ("theirs")
+    pub ours: git::ops::MergeSide,
+    pub theirs: git::ops::MergeSide,
     pub binary: bool,
     pub loaded: bool,
     pub error: Option<String>,
+    /// conflict shown / navigated to
+    pub current: usize,
+    /// scroll both sides and the output to this conflict on the next frame
+    pub scroll_to: Option<usize>,
+    /// horizontal scroll of the two side panes
+    pub pane_x: f32,
 }
 
 pub struct RebaseState {

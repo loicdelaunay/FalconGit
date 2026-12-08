@@ -727,6 +727,107 @@ pub struct ConflictSides {
     pub binary: bool,
 }
 
+/// One side of a conflict, as shown in the merge tool.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MergeSide {
+    /// branch name, or a short commit id when no branch points there (empty: unknown)
+    pub name: String,
+    /// what this side is: "current branch", "incoming", "being rebased"...
+    pub role: String,
+    /// "abc1234 summary" of the side's commit, when known
+    pub commit: Option<String>,
+    /// `name` is a branch (not a commit id or a label)
+    pub is_branch: bool,
+}
+
+/// The two sides of the conflicts of the operation in progress (merge, rebase, cherry-pick...).
+pub fn merge_sides(repo: &Repository) -> (MergeSide, MergeSide) {
+    let gitdir = repo.path().to_path_buf();
+    let read = |name: &str| std::fs::read_to_string(gitdir.join(name)).ok().and_then(|s| s.lines().next().map(|l| l.trim().to_string())).filter(|s| !s.is_empty());
+    let read_oid = |name: &str| read(name).and_then(|s| Oid::from_str(&s).ok());
+    let short = |oid: Oid| oid.to_string().chars().take(7).collect::<String>();
+    let describe = |oid: Oid| {
+        let summary = repo.find_commit(oid).ok().and_then(|c| c.summary().ok().flatten().map(str::to_string)).unwrap_or_default();
+        format!("{} {}", short(oid), summary).trim().to_string()
+    };
+    // a branch whose tip is `oid` (local first)
+    let branch_at = |oid: Oid| -> Option<String> {
+        for kind in [BranchType::Local, BranchType::Remote] {
+            let Ok(branches) = repo.branches(Some(kind)) else { continue };
+            for (b, _) in branches.flatten() {
+                if b.get().target() == Some(oid) {
+                    if let Ok(Some(n)) = b.name() {
+                        if !n.ends_with("/HEAD") {
+                            return Some(n.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        None
+    };
+    let named = |oid: Oid, role: &str| match branch_at(oid) {
+        Some(n) => MergeSide { name: n, role: role.into(), commit: Some(describe(oid)), is_branch: true },
+        None => MergeSide { name: short(oid), role: role.into(), commit: Some(describe(oid)), is_branch: false },
+    };
+    let head = repo.head().ok();
+    let head_oid = head.as_ref().and_then(|h| h.target());
+    let current = |role: &str| match (&head, head_oid) {
+        (Some(h), Some(oid)) if h.is_branch() => MergeSide { name: h.shorthand().unwrap_or("HEAD").to_string(), role: role.into(), commit: Some(describe(oid)), is_branch: true },
+        (_, Some(oid)) => named(oid, role),
+        _ => MergeSide { name: "HEAD".into(), role: role.into(), commit: None, is_branch: false },
+    };
+    use git2::RepositoryState as S;
+    match repo.state() {
+        S::Merge => {
+            let ours = current("current branch");
+            let mut theirs = match read_oid("MERGE_HEAD") {
+                Some(oid) => named(oid, "incoming"),
+                None => MergeSide { role: "incoming".into(), ..Default::default() },
+            };
+            // the name the merge was started with: "Merge branch 'x'", "Merge remote-tracking branch 'origin/x'"...
+            if let Some(msg) = read("MERGE_MSG") {
+                for prefix in ["Merge branch '", "Merge remote-tracking branch '", "Merge tag '", "Merge commit '"] {
+                    if let Some(rest) = msg.strip_prefix(prefix) {
+                        if let Some(name) = rest.split('\'').next().filter(|n| !n.is_empty()) {
+                            theirs.name = name.to_string();
+                            theirs.is_branch = !prefix.contains("commit");
+                        }
+                    }
+                }
+            }
+            (ours, theirs)
+        }
+        S::CherryPick | S::CherryPickSequence => {
+            let theirs = read_oid("CHERRY_PICK_HEAD").map(|oid| MergeSide { name: short(oid), role: "cherry-picked commit".into(), commit: Some(describe(oid)), is_branch: false }).unwrap_or_default();
+            (current("current branch"), theirs)
+        }
+        S::Revert | S::RevertSequence => {
+            let theirs = read_oid("REVERT_HEAD").map(|oid| MergeSide { name: format!("revert of {}", short(oid)), role: "reverted commit".into(), commit: Some(describe(oid)), is_branch: false }).unwrap_or_default();
+            (current("current branch"), theirs)
+        }
+        S::Rebase | S::RebaseInteractive | S::RebaseMerge | S::ApplyMailbox | S::ApplyMailboxOrRebase => {
+            let dir = if gitdir.join("rebase-merge").is_dir() { "rebase-merge" } else { "rebase-apply" };
+            // ours = the branch being rebased onto, theirs = the branch being rebased
+            let ours = match read_oid(&format!("{dir}/onto")) {
+                Some(oid) => named(oid, "rebasing onto"),
+                None => current("rebasing onto"),
+            };
+            let commit = read_oid("REBASE_HEAD").or_else(|| read_oid(&format!("{dir}/stopped-sha")));
+            let name = read(&format!("{dir}/head-name")).map(|n| n.trim_start_matches("refs/heads/").to_string()).filter(|n| n != "detached HEAD");
+            let theirs = MergeSide {
+                is_branch: name.is_some(),
+                name: name.or_else(|| commit.map(short)).unwrap_or_default(),
+                role: "being rebased".into(),
+                commit: commit.map(describe),
+            };
+            (ours, theirs)
+        }
+        // stash apply / pop, checkout -m...: the markers tell the rest
+        _ => (current("current branch"), MergeSide { role: "incoming".into(), ..Default::default() }),
+    }
+}
+
 pub fn conflict_sides(repo: &Repository, path: &str) -> Result<ConflictSides> {
     let index = repo.index()?;
     let mut out = ConflictSides { path: path.to_string(), ..Default::default() };

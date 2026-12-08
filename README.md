@@ -76,7 +76,13 @@ restauration d'un fichier à un commit.
 - **Fetch / Pull (ff si possible, ff-only, rebase) / Push** (avec choix de l'upstream, proposition de
   force push en cas de rejet), suppression de branches distantes
 - **Undo / Redo** (commit, checkout, création/suppression de branche, tag, reset, merge, discard…)
-- **Résolution de conflits** intégrée (A / B / A+B / B+A, sortie éditable) ou outil externe ; abort / continue / skip
+- **Résolution de conflits** intégrée ou outil externe ; abort / continue / skip
+  - les deux versions côte à côte, alignées, titrées avec les **vrais noms** : branche courante et branche
+    fusionnée (merge), branche cible et branche rebasée (rebase), commit cherry-pické ou annulé (revert)
+  - une case à cocher par conflit **et par ligne** pour composer le résultat (l'ordre suit les clics),
+    case d'en-tête pour prendre un côté dans tous les conflits, navigation entre conflits (Alt+↑ / Alt+↓)
+  - résultat éditable en dessous, numéroté, chaque ligne teintée selon sa provenance ; les modifications
+    manuelles sont conservées quand on change un choix
 - Signature des commits **GPG ou SSH**
 - Profils d'identité multiples
 
