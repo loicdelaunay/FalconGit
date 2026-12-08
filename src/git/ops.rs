@@ -165,22 +165,47 @@ pub fn checkout_branch(repo: &Repository, name: &str, force: bool) -> Result<()>
 
 /// Checks out a remote-tracking branch, creating (or fast-forwarding) a local tracking branch.
 pub fn checkout_remote_branch(repo: &Repository, remote_branch: &str, local_name: Option<&str>) -> Result<String> {
+    checkout_remote_branch_report(repo, remote_branch, local_name).map(|(name, _)| name)
+}
+
+/// Same as [`checkout_remote_branch`], with a message saying what happened to the local branch:
+/// created, fast-forwarded to the remote branch, or left as is (ahead / diverged / other upstream).
+pub fn checkout_remote_branch_report(repo: &Repository, remote_branch: &str, local_name: Option<&str>) -> Result<(String, String)> {
     let rb = repo.find_branch(remote_branch, BranchType::Remote)?;
     let target = rb.get().peel_to_commit()?;
     let short = local_name
         .map(|s| s.to_string())
         .unwrap_or_else(|| remote_branch.split_once('/').map(|x| x.1).unwrap_or(remote_branch).to_string());
-    match repo.find_branch(&short, BranchType::Local) {
-        Ok(_) => {
-            checkout_branch(repo, &short, false)?;
+    let refname = format!("refs/heads/{short}");
+    let Ok(local) = repo.find_branch(&short, BranchType::Local) else {
+        let mut b = repo.branch(&short, &target, false)?;
+        b.set_upstream(Some(remote_branch))?;
+        checkout_branch(repo, &short, false)?;
+        return Ok((short.clone(), format!("Created local branch {short} from {remote_branch} and checked it out")));
+    };
+    let upstream = local.upstream().ok().and_then(|u| u.name().ok().flatten().map(str::to_string));
+    let local_oid = local.get().target().ok_or_else(|| anyhow!("branch '{short}' has no target"))?;
+    let (ahead, behind) = repo.graph_ahead_behind(local_oid, target.id())?;
+    let tracks_it = upstream.as_deref().is_none_or(|u| u == remote_branch);
+    if tracks_it && ahead == 0 && behind > 0 {
+        // the local branch is only behind: bring it up to date while checking it out
+        repo.checkout_tree(target.as_object(), Some(&mut safe_checkout(false)))
+            .map_err(|e| anyhow!("Checkout of '{short}' failed: {}", e.message()))?;
+        repo.reference(&refname, target.id(), true, &format!("checkout: fast-forward {short} to {remote_branch}"))?;
+        repo.set_head(&refname)?;
+        if upstream.is_none() {
+            repo.find_branch(&short, BranchType::Local)?.set_upstream(Some(remote_branch))?;
         }
-        Err(_) => {
-            let mut b = repo.branch(&short, &target, false)?;
-            b.set_upstream(Some(remote_branch))?;
-            checkout_branch(repo, &short, false)?;
-        }
+        return Ok((short.clone(), format!("Checked out {short} and fast-forwarded it to {remote_branch} ({behind} new commit(s))")));
     }
-    Ok(short)
+    checkout_branch(repo, &short, false)?;
+    let msg = match (upstream.as_deref(), ahead, behind) {
+        (Some(u), _, _) if u != remote_branch => format!("Checked out the local branch {short} (it tracks {u}, not {remote_branch})"),
+        (_, 0, 0) => format!("Checked out {short}, up to date with {remote_branch}"),
+        (_, a, 0) => format!("Checked out {short}: {a} local commit(s) not pushed to {remote_branch} yet"),
+        (_, a, b) => format!("Checked out {short}: it has diverged from {remote_branch} ({a} local, {b} remote commit(s)) — pull to combine them"),
+    };
+    Ok((short, msg))
 }
 
 pub fn checkout_commit(repo: &Repository, oid: Oid, force: bool) -> Result<()> {
@@ -921,4 +946,69 @@ pub fn head_info(repo: &Repository) -> Option<(String, Oid)> {
 
 pub fn info_ref_exists(info: &RepoInfo, name: &str) -> bool {
     info.local.iter().any(|b| b.name == name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn commit_file(repo: &Repository, dir: &std::path::Path, content: &str, msg: &str) -> Oid {
+        std::fs::write(dir.join("f.txt"), content).unwrap();
+        crate::git::status::stage_all(repo).unwrap();
+        commit(repo, msg, false, None, None).unwrap();
+        repo.head().unwrap().target().unwrap()
+    }
+
+    #[test]
+    fn checkout_remote_branch_cases() {
+        let dir = std::env::temp_dir().join(format!("fg-remote-co-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let repo = Repository::init(&dir).unwrap();
+        let mut cfg = repo.config().unwrap();
+        cfg.set_str("user.name", "t").unwrap();
+        cfg.set_str("user.email", "t@t").unwrap();
+        repo.remote("origin", "https://example.invalid/repo.git").unwrap();
+        let c1 = commit_file(&repo, &dir, "1\n", "c1");
+        let main = repo.head().unwrap().shorthand().ok().unwrap().to_string();
+        commit_file(&repo, &dir, "2\n", "c2");
+        let c3 = commit_file(&repo, &dir, "3\n", "c3");
+        repo.reference("refs/remotes/origin/develop", c3, true, "test").unwrap();
+        repo.reset(&repo.find_object(c1, None).unwrap(), git2::ResetType::Hard, None).unwrap();
+
+        // no local branch: created, tracking the remote one
+        let (name, msg) = checkout_remote_branch_report(&repo, "origin/develop", None).unwrap();
+        assert_eq!(name, "develop");
+        assert!(msg.starts_with("Created"), "{msg}");
+        assert_eq!(repo.head().unwrap().target(), Some(c3));
+
+        // local branch behind the remote one: fast-forwarded while checking out
+        checkout_branch(&repo, &main, false).unwrap();
+        repo.reference("refs/heads/develop", c1, true, "test").unwrap();
+        let (_, msg) = checkout_remote_branch_report(&repo, "origin/develop", None).unwrap();
+        assert!(msg.contains("fast-forwarded"), "{msg}");
+        assert_eq!(repo.head().unwrap().shorthand().ok(), Some("develop"));
+        assert_eq!(repo.head().unwrap().target(), Some(c3));
+        assert_eq!(std::fs::read_to_string(dir.join("f.txt")).unwrap(), "3\n");
+
+        // up to date
+        checkout_branch(&repo, &main, false).unwrap();
+        let (_, msg) = checkout_remote_branch_report(&repo, "origin/develop", None).unwrap();
+        assert!(msg.contains("up to date"), "{msg}");
+
+        // local commits not pushed: left as is
+        let c4 = commit_file(&repo, &dir, "4\n", "c4");
+        checkout_branch(&repo, &main, false).unwrap();
+        let (_, msg) = checkout_remote_branch_report(&repo, "origin/develop", None).unwrap();
+        assert!(msg.contains("not pushed"), "{msg}");
+        assert_eq!(repo.head().unwrap().target(), Some(c4));
+
+        // diverged: left as is
+        checkout_branch(&repo, &main, false).unwrap();
+        let c5 = commit_file(&repo, &dir, "5\n", "c5");
+        repo.reference("refs/remotes/origin/develop", c5, true, "test").unwrap();
+        let (_, msg) = checkout_remote_branch_report(&repo, "origin/develop", None).unwrap();
+        assert!(msg.contains("diverged"), "{msg}");
+        assert_eq!(repo.head().unwrap().target(), Some(c4));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

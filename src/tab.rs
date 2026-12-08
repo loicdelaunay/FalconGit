@@ -809,9 +809,8 @@ impl RepoTab {
     pub fn checkout_remote(&mut self, jobs: &Jobs, remote_branch: String, local: Option<String>) {
         let from = self.checkout_from();
         self.op(jobs, format!("Checkout {remote_branch}"), move |r, _| {
-            let name = git::ops::checkout_remote_branch(r, &remote_branch, local.as_deref())?;
-            Ok(Done::msg(format!("Checked out {name} tracking {remote_branch}"))
-                .with_undo(UndoAction::Checkout { from, to: CheckoutTarget::Branch(name) }))
+            let (name, msg) = git::ops::checkout_remote_branch_report(r, &remote_branch, local.as_deref())?;
+            Ok(Done::msg(msg).with_undo(UndoAction::Checkout { from, to: CheckoutTarget::Branch(name) }))
         });
     }
 

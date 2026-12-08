@@ -823,23 +823,36 @@ fn drag_and_drop(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx, resp: &egui::Resp
             let src_rev = if src.kind == RefKind::RemoteBranch { format!("refs/remotes/{}", src.name) } else { src.full.clone() };
             let dst_is_head = dst.kind == RefKind::LocalBranch && Some(&dst.name) == head.as_ref();
             let src_is_head = src.kind == RefKind::LocalBranch && Some(&src.name) == head.as_ref();
-            if dst_is_head && ui.button(format!("Merge {} into {}", src.name, dst.name)).clicked() {
-                tab.merge(cx.jobs, cx.settings, src_rev.clone(), false, false);
-                close = true;
-            }
-            if src_is_head {
-                let dst_rev = if dst.kind == RefKind::RemoteBranch { format!("refs/remotes/{}", dst.name) } else { dst.full.clone() };
-                if ui.button(format!("Merge {} into {}", dst.name, src.name)).clicked() {
-                    tab.merge(cx.jobs, cx.settings, dst_rev, false, false);
+            let dst_rev = if dst.kind == RefKind::RemoteBranch { format!("refs/remotes/{}", dst.name) } else { dst.full.clone() };
+            // ---- in the direction of the drag first: the dragged branch goes into / onto the target
+            if dst.kind == RefKind::LocalBranch {
+                if dst_is_head {
+                    if ui.button(RichText::new(format!("Merge {} into {}", src.name, dst.name)).strong()).clicked() {
+                        tab.merge(cx.jobs, cx.settings, src_rev.clone(), false, false);
+                        close = true;
+                    }
+                } else if ui
+                    .button(RichText::new(format!("Merge {} into {}", src.name, dst.name)).strong())
+                    .on_hover_text(format!("Checks out {}, then merges {} into it", dst.name, src.name))
+                    .clicked()
+                {
+                    let (d, s) = (dst.name.clone(), src_rev.clone());
+                    let ident = cx.settings.identity_for(&tab.path);
+                    tab.op(cx.jobs, format!("Merge {} into {}", src.name, dst.name), move |r, _| {
+                        crate::git::ops::checkout_branch(r, &d, false)?;
+                        let id = ident.as_ref().map(|(a, b)| (a.as_str(), b.as_str()));
+                        let out = crate::git::ops::merge(r, &s, false, false, id)?;
+                        Ok(crate::tab::Done {
+                            message: Some(format!("{out:?}")),
+                            conflicts: out == crate::git::ops::MergeOutcome::Conflicts,
+                            ..Default::default()
+                        })
+                    });
                     close = true;
                 }
-                if ui.button(format!("Rebase {} onto {}", src.name, dst.name)).clicked() {
-                    tab.rebase(cx.jobs, cx.settings, dst.name.clone());
-                    close = true;
-                }
             }
-            if dst_is_head && ui.button(format!("Rebase {} onto {}", dst.name, src.name)).clicked() {
-                tab.rebase(cx.jobs, cx.settings, src.name.clone());
+            if src_is_head && ui.button(format!("Rebase {} onto {}", src.name, dst.name)).clicked() {
+                tab.rebase(cx.jobs, cx.settings, dst.name.clone());
                 close = true;
             }
             if dst.kind == RefKind::LocalBranch {
@@ -850,19 +863,16 @@ fn drag_and_drop(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx, resp: &egui::Resp
                     }
                 }
             }
-            if !dst_is_head && dst.kind == RefKind::LocalBranch && ui.button(format!("Checkout {} and merge {}", dst.name, src.name)).clicked() {
-                let (d, s) = (dst.name.clone(), src_rev.clone());
-                let ident = cx.settings.identity_for(&tab.path);
-                tab.op(cx.jobs, format!("Merge {} into {}", src.name, dst.name), move |r, _| {
-                    crate::git::ops::checkout_branch(r, &d, false)?;
-                    let id = ident.as_ref().map(|(a, b)| (a.as_str(), b.as_str()));
-                    let out = crate::git::ops::merge(r, &s, false, false, id)?;
-                    Ok(crate::tab::Done {
-                        message: Some(format!("{out:?}")),
-                        conflicts: out == crate::git::ops::MergeOutcome::Conflicts,
-                        ..Default::default()
-                    })
-                });
+            // ---- the other direction (target into the current branch)
+            if src_is_head || dst_is_head {
+                ui.separator();
+            }
+            if src_is_head && ui.button(format!("Merge {} into {}", dst.name, src.name)).clicked() {
+                tab.merge(cx.jobs, cx.settings, dst_rev, false, false);
+                close = true;
+            }
+            if dst_is_head && ui.button(format!("Rebase {} onto {}", dst.name, src.name)).clicked() {
+                tab.rebase(cx.jobs, cx.settings, src.name.clone());
                 close = true;
             }
             // push a local branch onto a remote branch

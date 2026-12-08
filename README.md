@@ -36,10 +36,15 @@ pas de runtime, pas de DLL à côté.
 Branches locales (arborescence par dossiers `feature/…`, ahead/behind), remotes, **Pull Requests**,
 **Issues** (fournisseur Git + Jira/Trello), tags, stashes, sous-modules, worktrees, Git Flow,
 filtre global. Double-clic = checkout ; clic droit = menus contextuels complets.
+Double-cliquer une branche distante (`origin/develop`) crée la branche locale qui la suit, ou, si elle
+existe déjà et n'est qu'en retard, la **remonte** au niveau de l'origine (fast-forward) ; une branche
+locale avec des commits non poussés ou divergente est laissée intacte et le message le signale.
 Le panneau se **replie** en une bande d'icônes avec compteurs (bouton en haut à droite du filtre).
 
-Glisser-déposer d'une branche sur une autre dans le graphe : merge, rebase, rebase interactif,
-fast-forward, **push vers la branche distante**, reset, pull request. Survoler les étiquettes d'un commit
+Glisser-déposer d'une branche A sur une branche B dans le graphe : les actions dans le sens du geste
+viennent en premier (**Merge A into B** — en basculant sur B si besoin —, Rebase A onto B, Fast-forward
+B to A), puis le sens inverse, le rebase interactif, le **push vers la branche distante**, le reset et la
+pull request. Survoler les étiquettes d'un commit
 déploie toutes ses branches/tags pour pouvoir glisser celle que l'on veut.
 
 ### Panneau de droite
