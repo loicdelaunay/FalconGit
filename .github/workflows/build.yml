@@ -72,6 +72,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          # full history and tags: the release notes list the commits since the previous release
+          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
@@ -93,6 +96,30 @@ jobs:
         id: version
         shell: bash
         run: echo "tag=v$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)" >> "$GITHUB_OUTPUT"
+      # Both jobs write the same notes (the second one overwrites the body with the same text)
+      - name: Release notes
+        if: startsWith(github.ref, 'refs/tags/v') || contains(github.event.head_commit.message, '[release]')
+        shell: bash
+        env:
+          TAG: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || steps.version.outputs.tag }}
+        run: |
+          prev=$(git describe --tags --abbrev=0 --match 'v*' HEAD^ 2>/dev/null || true)
+          range="${prev:+$prev..}HEAD"
+          {
+            echo "## What's new"
+            echo
+            for c in $(git rev-list --no-merges "$range"); do
+              subj=$(git log -1 --format=%s "$c")
+              case "$subj" in *"[release]"*) continue ;; esac
+              echo "- **$subj**"
+              git log -1 --format=%b "$c" | grep -v -E '^(Co-Authored-By|Claude-Session|Signed-off-by):' | sed -e '/^[[:space:]]*$/d' -e 's/^/  /' || true
+            done
+            if [ -n "$prev" ]; then
+              echo
+              echo "**Full changelog**: https://github.com/${GITHUB_REPOSITORY}/compare/${prev}...${TAG}"
+            fi
+          } > release-notes.md
+          cat release-notes.md
       # Publishes on a pushed tag v*, or on a commit whose message contains [release]
       - name: Publish release asset
         if: startsWith(github.ref, 'refs/tags/v') || contains(github.event.head_commit.message, '[release]')
@@ -103,4 +130,4 @@ jobs:
           name: FalconGit ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || steps.version.outputs.tag }}
           files: dist/${{ matrix.asset }}
           fail_on_unmatched_files: true
-          generate_release_notes: true
+          body_path: release-notes.md

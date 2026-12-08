@@ -110,13 +110,20 @@ Les jetons sont stockés localement (chiffrés avec DPAPI sous Windows, fichier 
 envoyés qu'au service configuré.
 
 ### Mises à jour automatiques
-Au démarrage puis toutes les 6 heures, FalconGit consulte la dernière release GitHub du dépôt
-(`repository` de `Cargo.toml`). Si elle est plus récente, un bouton **Update x.y.z** apparaît en haut à
-droite : notes de version, puis **Install and restart** télécharge l'exécutable de la plateforme,
-vérifie son **SHA-256** (publié par GitHub), remplace l'exécutable en place et relance l'application.
-« Skip this version » ignore une version ; Préférences › About permet de vérifier manuellement ou de
-désactiver la vérification. Le dépôt étant privé, l'updater utilise le jeton du compte GitHub connecté
-dans Intégrations ou un jeton dédié (scope `repo`) saisi dans Préférences › About.
+FalconGit consulte la dernière release GitHub du dépôt (`repository` de `Cargo.toml`) au démarrage,
+**toutes les heures** et quand la fenêtre reprend le focus (au plus toutes les 10 minutes), même s'il
+reste ouvert en arrière-plan. Les requêtes sont conditionnelles (ETag) : une réponse inchangée ne
+compte pas dans le quota de l'API GitHub. En cas d'échec, nouvel essai après 5 minutes, puis délai croissant.
+
+Quand une version plus récente existe, une **carte** apparaît en bas à droite (*Install and restart*,
+*What's new*, *Later*) et un bouton **Update x.y.z** reste dans la barre d'onglets. *Install and restart*
+télécharge l'exécutable de la plateforme, vérifie son **SHA-256** (publié par GitHub), remplace
+l'exécutable en place et relance l'application. Les notes de version listent les commits depuis la
+release précédente. « Skip this version » ignore une version ; Préférences › About permet de vérifier
+manuellement ou de désactiver la vérification. Le dépôt est public : aucun jeton n'est nécessaire.
+Pour un dépôt privé, l'updater utilise le jeton du compte GitHub connecté dans Intégrations ou un jeton
+dédié (scope `repo`) saisi dans Préférences › About ; un jeton refusé par GitHub est ignoré et la
+requête refaite sans jeton.
 
 En ligne de commande : `falcongit --update-check` / `falcongit --self-update` (jeton via
 `FALCONGIT_GITHUB_TOKEN`).

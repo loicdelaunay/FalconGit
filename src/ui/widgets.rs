@@ -278,13 +278,14 @@ pub fn paint_pill(painter: &egui::Painter, ui: &Ui, left_center: Pos2, text: &st
     rect
 }
 
-pub fn show_toasts(toasts: &mut Toasts, ctx: &egui::Context, pal: &Palette) {
+/// `bottom`: room kept free below the toasts (update card).
+pub fn show_toasts(toasts: &mut Toasts, ctx: &egui::Context, pal: &Palette, bottom: f32) {
     if toasts.items.is_empty() {
         return;
     }
     let mut remove = None;
     egui::Area::new(egui::Id::unique("toasts"))
-        .anchor(Align2::RIGHT_BOTTOM, Vec2::new(-16.0, -36.0))
+        .anchor(Align2::RIGHT_BOTTOM, Vec2::new(-16.0, -36.0 - bottom))
         .order(egui::Order::Foreground)
         .interactable(true)
         .show(ctx, |ui| {

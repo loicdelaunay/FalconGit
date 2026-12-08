@@ -768,7 +768,8 @@ impl eframe::App for FalconApp {
         ui::palette::show(self, &ctx, &pal);
         ui::prefs::show(self, &ctx, &pal);
         ui::update_ui::dialog(self, &ctx, &pal);
-        ui::widgets::show_toasts(&mut self.toasts, &ctx, &pal);
+        ui::update_ui::card(self, &ctx, &pal);
+        ui::widgets::show_toasts(&mut self.toasts, &ctx, &pal, self.updater.card_h);
         self.run_actions(&ctx);
     }
 

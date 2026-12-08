@@ -116,14 +116,55 @@ fn get(url: &str, token: Option<&str>, accept: &str) -> Result<ureq::http::Respo
     Ok(req.call()?)
 }
 
-/// Fetches the latest published release.
-pub fn latest_release(token: Option<&str>) -> Result<Release> {
-    let slug = repo_slug();
-    let mut resp = get(&format!("https://api.github.com/repos/{slug}/releases/latest"), token, "application/vnd.github+json")?;
+/// Result of a (conditional) request for the latest release.
+pub enum Fetched {
+    /// unchanged since the request that returned this ETag
+    NotModified,
+    /// the release and the ETag to send next time
+    Release(Box<Release>, Option<String>),
+}
+
+fn rate_limited(resp: &ureq::http::Response<ureq::Body>) -> bool {
     let status = resp.status().as_u16();
+    (status == 403 || status == 429) && resp.headers().get("x-ratelimit-remaining").and_then(|v| v.to_str().ok()) == Some("0")
+}
+
+/// Fetches the latest published release. With `etag` (from a previous answer) GitHub
+/// answers "not modified" without counting the request against the rate limit.
+/// A token GitHub refuses (expired, revoked, no access) is dropped and the request
+/// is retried anonymously, which is enough for a public repository.
+pub fn fetch_latest(token: Option<&str>, etag: Option<&str>) -> Result<Fetched> {
+    let slug = repo_slug();
+    let url = format!("https://api.github.com/repos/{slug}/releases/latest");
+    let token = token.map(str::trim).filter(|t| !t.is_empty());
+    let request = |token: Option<&str>| -> Result<ureq::http::Response<ureq::Body>> {
+        let mut req = agent().get(&url).header("Accept", "application/vnd.github+json").header("X-GitHub-Api-Version", "2022-11-28");
+        if let Some(t) = token {
+            req = req.header("Authorization", &format!("Bearer {t}"));
+        }
+        if let Some(e) = etag {
+            req = req.header("If-None-Match", e);
+        }
+        Ok(req.call()?)
+    };
+    let mut resp = request(token)?;
+    let mut status = resp.status().as_u16();
+    if token.is_some() && matches!(status, 401 | 403 | 404) && !rate_limited(&resp) {
+        let anon = request(None)?;
+        if anon.status().is_success() || anon.status().as_u16() == 304 {
+            resp = anon;
+            status = resp.status().as_u16();
+        }
+    }
+    if status == 304 {
+        return Ok(Fetched::NotModified);
+    }
+    if rate_limited(&resp) {
+        bail!("GitHub rate limit reached, FalconGit will check again later");
+    }
     if status == 404 {
-        if token.map(|t| t.trim().is_empty()).unwrap_or(true) {
-            bail!("No release found. The repository {slug} is private: add a GitHub token (repo scope) in Preferences > About, or connect your GitHub account in Integrations.");
+        if token.is_none() {
+            bail!("No release found. If the repository {slug} is private, add a GitHub token (repo scope) in Preferences > About, or connect your GitHub account in Integrations.");
         }
         bail!("No published release found for {slug} (or the token has no access to it)");
     }
@@ -133,7 +174,12 @@ pub fn latest_release(token: Option<&str>) -> Result<Release> {
     if status >= 400 {
         bail!("GitHub API error (HTTP {status})");
     }
+    let new_etag = resp.headers().get("etag").and_then(|v| v.to_str().ok()).map(str::to_string);
     let v: serde_json::Value = resp.body_mut().read_json()?;
+    Ok(Fetched::Release(Box::new(parse_release(&v)), new_etag))
+}
+
+fn parse_release(v: &serde_json::Value) -> Release {
     let tag = v["tag_name"].as_str().unwrap_or_default().to_string();
     let wanted = asset_name();
     let asset = v["assets"].as_array().and_then(|a| {
@@ -144,14 +190,29 @@ pub fn latest_release(token: Option<&str>) -> Result<Release> {
             sha256: x["digest"].as_str().and_then(|d| d.strip_prefix("sha256:")).map(|s| s.to_lowercase()),
         })
     });
-    Ok(Release {
+    #[allow(unused_mut)]
+    let mut notes = v["body"].as_str().unwrap_or_default().to_string();
+    // debug builds can show other notes to test their rendering
+    #[cfg(debug_assertions)]
+    if let Some(n) = std::env::var("FALCONGIT_NOTES_OVERRIDE").ok().and_then(|p| std::fs::read_to_string(p).ok()) {
+        notes = n;
+    }
+    Release {
         version: tag.trim_start_matches(['v', 'V']).to_string(),
         tag,
-        notes: v["body"].as_str().unwrap_or_default().to_string(),
+        notes,
         page: v["html_url"].as_str().unwrap_or_default().to_string(),
         published: v["published_at"].as_str().unwrap_or_default().chars().take(10).collect(),
         asset,
-    })
+    }
+}
+
+/// Fetches the latest published release.
+pub fn latest_release(token: Option<&str>) -> Result<Release> {
+    match fetch_latest(token, None)? {
+        Fetched::Release(r, _) => Ok(*r),
+        Fetched::NotModified => bail!("unexpected \"not modified\" answer"),
+    }
 }
 
 /// Returns the latest release when it is newer than the running version.
@@ -182,7 +243,12 @@ pub fn install(release: &Release, token: Option<&str>, progress: &Progress) -> R
 
     // ---- download (the API URL redirects to the storage host; the token is not forwarded there)
     let mut resp = get(&asset.api_url, token, "application/octet-stream")?;
-    let status = resp.status().as_u16();
+    let mut status = resp.status().as_u16();
+    if token.is_some_and(|t| !t.trim().is_empty()) && matches!(status, 401 | 403 | 404) {
+        // refused token: public repositories can be downloaded anonymously
+        resp = get(&asset.api_url, None, "application/octet-stream")?;
+        status = resp.status().as_u16();
+    }
     if status >= 400 {
         bail!("Download failed (HTTP {status})");
     }

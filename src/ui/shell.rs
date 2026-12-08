@@ -104,7 +104,9 @@ fn tab_strip(app: &mut FalconApp, ui: &mut Ui, pal: &Palette) {
                 let mut select = None;
                 let mut close = None;
                 let n = app.tabs.len().max(1) as f32;
-                let w = ((ui.available_width() - 360.0) / n).clamp(110.0, 190.0);
+                // room for the buttons on the right (and the update button when shown)
+                let reserve = 360.0 + super::update_ui::tab_strip_button_width(app);
+                let w = ((ui.available_width() - reserve) / n).clamp(84.0, 190.0);
                 for (i, t) in app.tabs.iter().enumerate() {
                     let active = i == app.active;
                     let title = t.title();
