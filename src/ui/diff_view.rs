@@ -196,7 +196,7 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
         let cur_mode = (d.mode, d.full_file);
         let sel = if matches!(a, Act::Lines(_)) { std::mem::take(&mut d.selected) } else { HashSet::new() };
         match a {
-            Act::Close => tab.view = CenterView::Graph,
+            Act::Close => tab.close_diff(),
             Act::Mode(m) => {
                 let full = m != DiffMode::Hunk;
                 cx.settings.diff_mode = m;

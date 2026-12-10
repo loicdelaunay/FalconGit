@@ -73,6 +73,9 @@ impl Http {
                     .build(),
             )
             .user_agent("FalconGit")
+            // redirects are followed by `send`, which keeps the token on the same server
+            // (ureq would drop it) and repairs a lost sub-path (server behind a reverse proxy)
+            .max_redirects(0)
             .build()
             .into()
     }
@@ -157,42 +160,81 @@ impl Http {
         out
     }
 
-    fn with_headers<B>(&self, mut rb: ureq::RequestBuilder<B>) -> ureq::RequestBuilder<B> {
+    fn with_headers<B>(&self, mut rb: ureq::RequestBuilder<B>, with_auth: bool) -> ureq::RequestBuilder<B> {
         for (k, v) in &self.headers {
+            // credentials stay on the configured server
+            if !with_auth && (k.eq_ignore_ascii_case("authorization") || k.eq_ignore_ascii_case("private-token") || self.secrets.iter().any(|s| v.contains(s.as_str()))) {
+                continue;
+            }
             rb = rb.header(k.as_str(), v.as_str());
         }
         rb
     }
 
-    /// Performs a request. Non-2xx statuses are turned into [`HttpError`].
-    pub fn send(&self, method: &str, path: &str, body: Option<String>, content_type: &str) -> Result<Response> {
-        let url = self.url(path);
-        let shown = path.split('?').next().unwrap_or(path).to_string();
-        let res = match method {
-            "GET" => self.with_headers(self.agent.get(&url)).call(),
-            "DELETE" => self.with_headers(self.agent.delete(&url)).call(),
-            "POST" | "PUT" | "PATCH" => {
+    fn call(&self, method: &str, url: &str, body: Option<String>, content_type: &str, with_auth: bool) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
+        match method {
+            "GET" => self.with_headers(self.agent.get(url), with_auth).call(),
+            "DELETE" => self.with_headers(self.agent.delete(url), with_auth).call(),
+            _ => {
                 let rb = match method {
-                    "POST" => self.agent.post(&url),
-                    "PUT" => self.agent.put(&url),
-                    _ => self.agent.patch(&url),
+                    "POST" => self.agent.post(url),
+                    "PUT" => self.agent.put(url),
+                    _ => self.agent.patch(url),
                 };
-                let rb = self.with_headers(rb);
+                let rb = self.with_headers(rb, with_auth);
                 match body {
                     Some(b) => rb.content_type(content_type).send(b),
                     None => rb.send_empty(),
                 }
             }
-            other => return Err(anyhow!("unsupported HTTP method {other}")),
+        }
+    }
+
+    /// Performs a request (following up to 5 redirects). Non-2xx statuses are turned into [`HttpError`].
+    pub fn send(&self, method: &str, path: &str, body: Option<String>, content_type: &str) -> Result<Response> {
+        if !matches!(method, "GET" | "DELETE" | "POST" | "PUT" | "PATCH") {
+            return Err(anyhow!("unsupported HTTP method {method}"));
+        }
+        let first = self.url(path);
+        let shown = first.split('?').next().unwrap_or(&first).to_string();
+        let origin = url::Url::parse(&first).ok();
+        let mut url = first.clone();
+        let mut verb = method.to_string();
+        let mut body = body;
+        let mut redirected: Option<String> = None;
+        let mut hops = 0;
+        let (status, headers, text) = loop {
+            let target = url::Url::parse(&url).ok();
+            // the token is only sent to the configured server, and never downgraded to plain http
+            let with_auth = match (&origin, &target) {
+                (Some(o), Some(t)) => o.host_str() == t.host_str() && !(o.scheme() == "https" && t.scheme() == "http"),
+                _ => hops == 0,
+            };
+            let mut resp = self
+                .call(&verb, &url, body.clone(), content_type, with_auth)
+                .map_err(|e| anyhow!("{method} {shown}: network error: {}", self.redact(&e.to_string())))?;
+            let status = resp.status().as_u16();
+            let headers: Vec<(String, String)> = resp
+                .headers()
+                .iter()
+                .map(|(k, v)| (k.as_str().to_string(), v.to_str().unwrap_or_default().to_string()))
+                .collect();
+            if matches!(status, 301 | 302 | 303 | 307 | 308) && hops < 5 {
+                let location = headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("location")).map(|(_, v)| v.clone());
+                if let Some(next) = location.and_then(|l| redirect_target(&self.base, &url, &l)) {
+                    hops += 1;
+                    if status == 303 || (matches!(status, 301 | 302) && verb != "GET") {
+                        verb = "GET".into();
+                        body = None;
+                    }
+                    redirected = Some(next.split('?').next().unwrap_or(&next).to_string());
+                    url = next;
+                    continue;
+                }
+            }
+            let text = resp.body_mut().with_config().limit(64 * 1024 * 1024).read_to_string().unwrap_or_default();
+            break (status, headers, text);
         };
-        let mut resp = res.map_err(|e| anyhow!("{method} {shown}: network error: {}", self.redact(&e.to_string())))?;
-        let status = resp.status().as_u16();
-        let headers: Vec<(String, String)> = resp
-            .headers()
-            .iter()
-            .map(|(k, v)| (k.as_str().to_string(), v.to_str().unwrap_or_default().to_string()))
-            .collect();
-        let text = resp.body_mut().with_config().limit(64 * 1024 * 1024).read_to_string().unwrap_or_default();
         let body = if text.trim().is_empty() {
             Value::Null
         } else {
@@ -208,7 +250,8 @@ impl Http {
                     t.chars().take(300).collect()
                 }
             });
-            return Err(HttpError { status, message: self.redact(&format!("{method} {shown} failed: {detail}")) }.into());
+            let via = redirected.map(|r| format!(" (redirected to {r})")).unwrap_or_default();
+            return Err(HttpError { status, message: self.redact(&format!("{method} {shown}{via} failed: {detail}")) }.into());
         }
         Ok(Response { status, headers, body })
     }
@@ -400,6 +443,26 @@ fn flatten(v: &Value) -> String {
 }
 
 /// Parses an RFC 5988 `Link` header and returns the `rel="next"` URL.
+/// Where a redirect leads. A server behind a reverse proxy under a sub-path (`http://host/gitea`)
+/// may answer with a location that lost it (`/api/v1/...` for `/gitea/api/v1/...`): it is put back.
+pub fn redirect_target(base: &str, current: &str, location: &str) -> Option<String> {
+    let cur = url::Url::parse(current).ok()?;
+    let mut next = cur.join(location.trim()).ok()?;
+    let base = url::Url::parse(base).ok()?;
+    if next.host_str() == base.host_str() {
+        let segs: Vec<&str> = base.path().split('/').filter(|s| !s.is_empty()).collect();
+        let full = format!("/{}", segs.join("/"));
+        let path = next.path().to_string();
+        let under = |prefix: &str| path == prefix || path.starts_with(&format!("{prefix}/"));
+        if segs.len() > 1 && !under(&full) {
+            if let Some(k) = (1..segs.len()).find(|k| under(&format!("/{}", segs[*k..].join("/")))) {
+                next.set_path(&format!("/{}{path}", segs[..k].join("/")));
+            }
+        }
+    }
+    Some(next.to_string())
+}
+
 pub fn parse_link_next(h: &str) -> Option<String> {
     for part in h.split(',') {
         let mut segs = part.split(';');
@@ -563,5 +626,55 @@ mod tests {
         let v: Value = serde_json::from_str(r#"{"type":"error","error":{"message":"Bad","detail":"why"}}"#).unwrap();
         assert_eq!(extract_error(&v).unwrap(), "Bad: why");
         assert_eq!(strip_html("<p>a &amp; b</p><br>c"), "a & b\nc");
+    }
+
+    #[test]
+    fn redirects() {
+        let base = "http://host.corp/gitea/api/v1";
+        let cur = "http://host.corp/gitea/api/v1/repos/A/B/pulls?limit=50";
+        // location that lost the sub-path of the reverse proxy
+        assert_eq!(redirect_target(base, cur, "/api/v1/repos/A/C/pulls?limit=50").unwrap(), "http://host.corp/gitea/api/v1/repos/A/C/pulls?limit=50");
+        // correct locations are kept
+        assert_eq!(redirect_target(base, cur, "/gitea/api/v1/repos/A/C/pulls").unwrap(), "http://host.corp/gitea/api/v1/repos/A/C/pulls");
+        assert_eq!(redirect_target(base, cur, "https://host.corp/gitea/api/v1/x").unwrap(), "https://host.corp/gitea/api/v1/x");
+        assert_eq!(redirect_target(base, cur, "https://other.corp/api/v1/x").unwrap(), "https://other.corp/api/v1/x");
+        assert_eq!(redirect_target("https://api.github.com", "https://api.github.com/repos/a/b", "/repositories/1").unwrap(), "https://api.github.com/repositories/1");
+    }
+
+    /// A server behind a sub-path redirects with a location that lost it: the request must
+    /// reach the right URL with the token.
+    #[test]
+    fn follows_redirect_with_token() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            for _ in 0..2 {
+                let (mut c, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let n = c.read(&mut buf).unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let line = req.lines().next().unwrap_or_default().to_string();
+                let auth = req.lines().any(|l| l.to_ascii_lowercase().starts_with("authorization: token secret-token"));
+                seen.push((line.clone(), auth));
+                let resp = if line.starts_with("GET /gitea/api/v1/repos/old/app ") {
+                    "HTTP/1.1 301 Moved Permanently\r\nLocation: /api/v1/repos/team/app\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
+                } else if line.starts_with("GET /gitea/api/v1/repos/team/app ") && auth {
+                    let b = r#"{"full_name":"team/app"}"#;
+                    format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}", b.len())
+                } else {
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
+                };
+                c.write_all(resp.as_bytes()).unwrap();
+            }
+            seen
+        });
+        let http = Http::new(&format!("http://127.0.0.1:{port}/gitea/api/v1")).secret("secret-token").header("Authorization", "token secret-token");
+        let v = http.get("/repos/old/app").unwrap();
+        assert_eq!(v["full_name"], "team/app");
+        let seen = server.join().unwrap();
+        assert_eq!(seen.len(), 2);
+        assert!(seen.iter().all(|(_, auth)| *auth), "{seen:?}");
     }
 }

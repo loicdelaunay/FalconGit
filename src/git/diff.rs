@@ -425,6 +425,68 @@ pub fn compare_commits(repo: &Repository, a: Oid, b: Oid) -> Result<Vec<FileChan
     diff_files(&mut diff, true)
 }
 
+/// One commit of a branch comparison.
+#[derive(Clone, Debug)]
+pub struct RangeCommit {
+    pub oid: Oid,
+    pub summary: String,
+    pub author: String,
+    pub time: i64,
+}
+
+/// What a branch brings compared to another (a pull request): its commits since the
+/// merge base, and the files changed between the merge base and the branch tip.
+#[derive(Clone, Debug)]
+pub struct BranchChanges {
+    pub base: Oid,
+    pub tip: Oid,
+    pub target_tip: Oid,
+    /// refs actually used, e.g. "origin/feature" and "origin/main"
+    pub source_ref: String,
+    pub target_ref: String,
+    pub commits: Vec<RangeCommit>,
+    /// more commits than listed
+    pub truncated: bool,
+    pub files: Vec<FileChange>,
+}
+
+fn first_commit(repo: &Repository, refs: &[String]) -> Option<(String, Oid)> {
+    refs.iter().find_map(|r| {
+        let c = repo.revparse_single(r).ok()?.peel_to_commit().ok()?;
+        Some((r.trim_start_matches("refs/remotes/").trim_start_matches("refs/heads/").to_string(), c.id()))
+    })
+}
+
+/// Compares the first existing ref of `source_refs` with the first of `target_refs`.
+pub fn branch_changes(repo: &Repository, source_refs: &[String], target_refs: &[String]) -> Result<BranchChanges> {
+    const MAX_COMMITS: usize = 300;
+    let names = |refs: &[String]| refs.first().map(|r| r.trim_start_matches("refs/remotes/").trim_start_matches("refs/heads/").to_string()).unwrap_or_default();
+    let (source_ref, tip) = first_commit(repo, source_refs).ok_or_else(|| anyhow!("Branch {} is not in this repository yet", names(source_refs)))?;
+    let (target_ref, target_tip) = first_commit(repo, target_refs).ok_or_else(|| anyhow!("Branch {} is not in this repository yet", names(target_refs)))?;
+    let base = repo.merge_base(target_tip, tip)?;
+    let mut walk = repo.revwalk()?;
+    walk.push(tip)?;
+    walk.hide(target_tip)?;
+    walk.set_sorting(git2::Sort::TOPOLOGICAL | git2::Sort::TIME)?;
+    let mut commits = Vec::new();
+    let mut truncated = false;
+    for oid in walk {
+        if commits.len() >= MAX_COMMITS {
+            truncated = true;
+            break;
+        }
+        let c = repo.find_commit(oid?)?;
+        commits.push(RangeCommit {
+            oid: c.id(),
+            summary: super::util::StrExt::s(c.summary()),
+            author: c.author().name().unwrap_or_default().to_string(),
+            time: c.time().seconds(),
+        });
+    }
+    let files = compare_commits(repo, base, tip)?;
+    Ok(BranchChanges { base, tip, target_tip, source_ref, target_ref, commits, truncated, files })
+}
+
 /// Returns the content of a file at a commit (or the working copy when `oid` is None).
 pub fn file_at(repo: &Repository, oid: Option<Oid>, path: &str) -> Result<Vec<u8>> {
     match oid {
@@ -751,6 +813,43 @@ mod tests {
         assert!(n("ws.rs").unwrap().whitespace);
         assert!(n("eol.rs").unwrap().eol);
         assert_eq!(n("real.rs"), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pull_request_changes() {
+        let dir = std::env::temp_dir().join(format!("fg-prchanges-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let repo = Repository::init(&dir).unwrap();
+        let mut cfg = repo.config().unwrap();
+        cfg.set_str("user.name", "t").unwrap();
+        cfg.set_str("user.email", "t@t").unwrap();
+        let commit = |repo: &Repository, file: &str, text: &str, msg: &str| {
+            std::fs::write(dir.join(file), text).unwrap();
+            super::super::status::stage_all(repo).unwrap();
+            super::super::ops::commit(repo, msg, false, None, None).unwrap();
+            repo.head().unwrap().peel_to_commit().unwrap().id()
+        };
+        let base = commit(&repo, "a.txt", "1\n", "base");
+        let main_ref = repo.head().unwrap().name().unwrap().to_string();
+        repo.branch("feature", &repo.find_commit(base).unwrap(), false).unwrap();
+        // the target moves on after the branch point: its changes must not show up
+        commit(&repo, "main.txt", "m\n", "on main");
+        repo.set_head("refs/heads/feature").unwrap();
+        repo.checkout_head(Some(git2::build::CheckoutBuilder::new().force())).unwrap();
+        commit(&repo, "a.txt", "1\n2\n", "feature 1");
+        let tip = commit(&repo, "b.txt", "b\n", "feature 2");
+        let ch = branch_changes(&repo, &["refs/remotes/origin/feature".into(), "refs/heads/feature".into()], &[main_ref.clone()]).unwrap();
+        assert_eq!(ch.base, base);
+        assert_eq!(ch.tip, tip);
+        assert_eq!(ch.source_ref, "feature");
+        let msgs: Vec<&str> = ch.commits.iter().map(|c| c.summary.as_str()).collect();
+        assert_eq!(msgs, ["feature 2", "feature 1"]);
+        let mut files: Vec<&str> = ch.files.iter().map(|f| f.path.as_str()).collect();
+        files.sort();
+        assert_eq!(files, ["a.txt", "b.txt"]);
+        let err = branch_changes(&repo, &["refs/remotes/origin/nope".into()], &[main_ref]).unwrap_err();
+        assert!(err.to_string().contains("origin/nope"), "{err}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

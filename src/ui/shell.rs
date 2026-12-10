@@ -108,7 +108,8 @@ fn tab_strip(app: &mut FalconApp, ui: &mut Ui, pal: &Palette) {
                 let n = count.max(1) as f32;
                 // room for the buttons on the right (and the update button when shown)
                 let reserve = 360.0 + super::update_ui::tab_strip_button_width(app);
-                let w = ((ui.available_width() - reserve) / n).clamp(84.0, 190.0);
+                // many tabs: they shrink (down to the icon and the close button) rather than overflow
+                let w = ((ui.available_width() - reserve) / n).clamp(56.0, 190.0);
                 let step = w + ui.spacing().item_spacing.x;
                 let ctx = ui.ctx().clone();
                 let mut first_left = 0.0;
@@ -259,8 +260,10 @@ fn paint_tab(ui: &Ui, pal: &Palette, d: &TabDraw, lifted: bool) {
     painter.text(rect.left_center() + Vec2::new(12.0, 0.0), Align2::LEFT_CENTER, icon, FontId::proportional(14.0), if strong { pal.accent } else { pal.text_weak });
     let text_rect = egui::Rect::from_min_max(rect.left_top() + Vec2::new(32.0, 0.0), rect.right_bottom() - Vec2::new(26.0, 0.0));
     let font = if strong { crate::theme::medium(13.0) } else { FontId::proportional(13.0) };
-    let galley = painter.layout_no_wrap(d.title.clone(), font, if strong { pal.text } else { pal.text_weak });
-    painter.with_clip_rect(text_rect).galley(text_rect.left_center() - Vec2::new(0.0, galley.size().y / 2.0), galley, pal.text);
+    if text_rect.width() > 6.0 {
+        let galley = painter.layout_no_wrap(d.title.clone(), font, if strong { pal.text } else { pal.text_weak });
+        painter.with_clip_rect(text_rect).galley(text_rect.left_center() - Vec2::new(0.0, galley.size().y / 2.0), galley, pal.text);
+    }
     if d.busy {
         egui::Spinner::new().size(12.0).paint_at(ui, d.close_rect);
     } else if d.hovered || d.close_hovered || strong {

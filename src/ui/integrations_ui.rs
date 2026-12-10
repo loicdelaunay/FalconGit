@@ -6,6 +6,8 @@ use super::Ctx;
 use crate::app::{Action, FalconApp};
 use crate::integrations::{self, Comment, Issue, MergeMethod, PrDetails, PullRequest, RemoteRepo, RepoRef};
 use crate::settings::{Account, Provider, Settings};
+use crate::git::diff::{BranchChanges, DiffSource};
+use crate::jobs::Jobs;
 use crate::tab::{CenterView, Done, RepoTab};
 use crate::theme::Palette;
 use egui::{Color32, CornerRadius, RichText, Sense, Ui, Vec2};
@@ -27,6 +29,7 @@ pub struct GlobalIntegrations {
 #[derive(Default)]
 pub struct TabIntegrations {
     pub resolved_for: Option<u64>,
+    pub accounts_sig: Option<u64>,
     pub account: Option<usize>,
     pub repo: Option<RepoRef>,
     pub remote: String,
@@ -52,6 +55,12 @@ pub struct PrView {
     pub error: Option<String>,
     pub comment: String,
     pub method: MergeMethod,
+    /// commits and files of the pull request, computed from the local branches
+    pub changes: Option<BranchChanges>,
+    pub changes_error: Option<String>,
+    pub changes_loading: bool,
+    /// refs signature the changes were computed for (recomputed after a fetch)
+    pub changes_sig: Option<u64>,
 }
 
 pub struct IssueView {
@@ -75,15 +84,36 @@ pub struct RepoBrowser {
 
 #[derive(Default)]
 pub struct PrefsInteg {
+    /// account being connected, or the edited copy of `editing`
     pub new: Option<Account>,
+    /// index of the account being edited
+    pub editing: Option<usize>,
 }
 
 // ------------------------------------------------------------------ helpers
 
 fn ensure_resolved(tab: &mut RepoTab, settings: &Settings) {
-    let sig = tab.refs_signature ^ (settings.accounts.len() as u64) ^ settings.accounts.iter().map(|a| a.token.len() as u64).sum::<u64>();
+    // accounts changed (added, removed, edited) or remotes changed: match again
+    let accounts_sig = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        for a in &settings.accounts {
+            (a.provider as u8, &a.host, &a.username, &a.token, a.insecure_tls).hash(&mut h);
+        }
+        h.finish()
+    };
+    let sig = tab.refs_signature ^ accounts_sig.rotate_left(17);
     if tab.integ.resolved_for == Some(sig) {
         return;
+    }
+    if tab.integ.accounts_sig != Some(accounts_sig) {
+        // an account was added, removed or edited: reload the lists from the new settings
+        tab.integ.accounts_sig = Some(accounts_sig);
+        tab.integ.last_refresh = None;
+        tab.integ.prs = None;
+        tab.integ.prs_error = None;
+        tab.integ.issues = None;
+        tab.integ.issues_error = None;
     }
     tab.integ.resolved_for = Some(sig);
     tab.integ.account = None;
@@ -400,7 +430,18 @@ fn item_row(ui: &mut Ui, text: &str, right: &str, selected: bool, color: Color32
 // ------------------------------------------------------------------ center views
 
 fn open_pr(tab: &mut RepoTab, cx: &mut Ctx, number: u64) {
-    tab.view = CenterView::Pr(Box::new(PrView { number, details: None, error: None, comment: String::new(), method: MergeMethod::Merge }));
+    tab.view = CenterView::Pr(Box::new(PrView {
+        number,
+        details: None,
+        error: None,
+        comment: String::new(),
+        method: MergeMethod::Merge,
+        changes: None,
+        changes_error: None,
+        changes_loading: false,
+        changes_sig: None,
+    }));
+    tab.return_view = None;
     load_pr(tab, cx, number);
 }
 
@@ -411,14 +452,10 @@ fn load_pr(tab: &mut RepoTab, cx: &mut Ctx, number: u64) {
     cx.jobs.spawn(id, move |_| {
         let res = integrations::hosting(&acc).ok_or_else(|| anyhow::anyhow!("unsupported")).and_then(|h| h.pr_details(&rr, number));
         Box::new(move |app: &mut FalconApp| {
-            if let Some(t) = app.tab_mut(id) {
-                if let CenterView::Pr(v) = &mut t.view {
-                    if v.number == number {
-                        match res {
-                            Ok(d) => v.details = Some(d),
-                            Err(e) => v.error = Some(e.to_string()),
-                        }
-                    }
+            if let Some(v) = app.tab_mut(id).and_then(|t| pr_view_mut(t, number)) {
+                match res {
+                    Ok(d) => v.details = Some(d),
+                    Err(e) => v.error = Some(e.to_string()),
                 }
             }
         })
@@ -457,6 +494,94 @@ fn apply_issue_comments(app: &mut FalconApp, id: u64, res: anyhow::Result<Vec<Co
     }
 }
 
+/// Local refs holding the source and the target branch of a pull request, best first.
+fn pr_refs(remote: &str, pr: &PullRequest) -> (Vec<String>, Vec<String>) {
+    let (s, t, n) = (&pr.source_branch, &pr.target_branch, pr.number);
+    let source = if pr.source_clone_url.is_some() {
+        // fork: remote "pr-N" added by Fetch / Checkout
+        vec![format!("refs/remotes/pr-{n}/{s}"), format!("refs/heads/pr-{n}-{s}")]
+    } else {
+        vec![format!("refs/remotes/{remote}/{s}"), format!("refs/heads/{s}")]
+    };
+    (source, vec![format!("refs/remotes/{remote}/{t}"), format!("refs/heads/{t}")])
+}
+
+/// The pull request view, whether shown or waiting behind a diff opened from it.
+fn pr_view_mut(t: &mut RepoTab, number: u64) -> Option<&mut PrView> {
+    if let CenterView::Pr(v) = &mut t.view {
+        if v.number == number {
+            return Some(v);
+        }
+    }
+    match &mut t.return_view {
+        Some(CenterView::Pr(v)) if v.number == number => Some(v),
+        _ => None,
+    }
+}
+
+/// Computes (again, after a fetch) the commits and files the pull request brings.
+fn ensure_pr_changes(tab: &mut RepoTab, jobs: &Jobs) {
+    let sig = tab.refs_signature;
+    let (path, remote, id) = (tab.path.clone(), tab.integ.remote.clone(), tab.id);
+    let CenterView::Pr(v) = &mut tab.view else { return };
+    let Some(d) = &v.details else { return };
+    if v.changes_sig == Some(sig) || v.changes_loading {
+        return;
+    }
+    v.changes_sig = Some(sig);
+    v.changes_loading = true;
+    let number = v.number;
+    let (src, tgt) = pr_refs(&remote, &d.pr);
+    jobs.spawn(id, move |_| {
+        let res = crate::git::repo::open(&path).and_then(|r| crate::git::diff::branch_changes(&r, &src, &tgt));
+        Box::new(move |app: &mut FalconApp| {
+            if let Some(v) = app.tab_mut(id).and_then(|t| pr_view_mut(t, number)) {
+                v.changes_loading = false;
+                match res {
+                    Ok(c) => {
+                        v.changes = Some(c);
+                        v.changes_error = None;
+                    }
+                    Err(e) => {
+                        v.changes = None;
+                        v.changes_error = Some(e.to_string());
+                    }
+                }
+            }
+        })
+    });
+}
+
+/// Fetches the source branch of a pull request (adding a "pr-N" remote for a fork);
+/// returns the remote it is in.
+fn fetch_pr_source(r: &git2::Repository, remote: &str, pr_url: Option<&str>, number: u64, net: &crate::git::remote::NetConfig, p: &(dyn Fn(String) + Sync)) -> anyhow::Result<String> {
+    let remote_name = match pr_url {
+        Some(u) => {
+            let name = format!("pr-{number}");
+            if r.find_remote(&name).is_err() {
+                r.remote(&name, u)?;
+            }
+            name
+        }
+        None => remote.to_string(),
+    };
+    crate::git::remote::fetch_remote(r, &remote_name, net, false, p)?;
+    Ok(remote_name)
+}
+
+fn fetch_pr(tab: &mut RepoTab, cx: &mut Ctx, pr: &PullRequest) {
+    let net = cx.settings.net_config();
+    let remote = tab.integ.remote.clone();
+    let url = pr.source_clone_url.clone();
+    let number = pr.number;
+    let branch = pr.source_branch.clone();
+    tab.op(cx.jobs, format!("Fetch PR #{number}"), move |r, jc| {
+        let p = |s: String| jc.progress(s);
+        let from = fetch_pr_source(r, &remote, url.as_deref(), number, &net, &p)?;
+        Ok(Done::msg(format!("Fetched {from}/{branch}")))
+    });
+}
+
 fn checkout_pr(tab: &mut RepoTab, cx: &mut Ctx, pr: &PullRequest) {
     let local_exists = tab.info.as_ref().map(|i| i.local.iter().any(|b| b.name == pr.source_branch)).unwrap_or(false);
     if local_exists {
@@ -477,17 +602,7 @@ fn checkout_pr(tab: &mut RepoTab, cx: &mut Ctx, pr: &PullRequest) {
     let number = pr.number;
     tab.op(cx.jobs, format!("Checkout PR #{number}"), move |r, jc| {
         let p = |s: String| jc.progress(s);
-        let remote_name = match &url {
-            Some(u) => {
-                let name = format!("pr-{number}");
-                if r.find_remote(&name).is_err() {
-                    r.remote(&name, u)?;
-                }
-                name
-            }
-            None => remote.clone(),
-        };
-        crate::git::remote::fetch_remote(r, &remote_name, &net, false, &p)?;
+        let remote_name = fetch_pr_source(r, &remote, url.as_deref(), number, &net, &p)?;
         let rb = format!("{remote_name}/{branch}");
         let local = if url.is_some() { format!("pr-{number}-{branch}") } else { branch.clone() };
         crate::git::ops::checkout_remote_branch(r, &rb, Some(&local))?;
@@ -499,6 +614,7 @@ pub fn show_center(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
     let pal = cx.pal;
     let mut close = false;
     let mut reload_pr: Option<u64> = None;
+    ensure_pr_changes(tab, cx.jobs);
     enum A {
         Comment(String),
         Merge(MergeMethod),
@@ -507,8 +623,18 @@ pub fn show_center(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
         Checkout(PullRequest),
         IssueComment(String, String, bool),
         Branch(Issue),
+        FetchPr(PullRequest),
+        /// every change of the pull request (merge base -> tip) in the right panel
+        ShowRange(git2::Oid, git2::Oid),
+        SelectCommit(git2::Oid),
+        ShowInGraph(git2::Oid),
+        OpenFile(git2::Oid, git2::Oid, crate::git::FileChange),
     }
     let mut act: Option<A> = None;
+    let selected_commit = match tab.selection {
+        crate::tab::Selection::Commit(o) => Some(o),
+        _ => None,
+    };
     match &mut tab.view {
         CenterView::Pr(v) => {
             egui::Frame::new().fill(pal.panel).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
@@ -551,7 +677,22 @@ pub fn show_center(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
                         egui::Frame::new().fill(c).corner_radius(CornerRadius::same(10)).inner_margin(egui::Margin::symmetric(8, 2)).show(ui, |ui| {
                             ui.label(RichText::new(s).color(Color32::WHITE).size(11.5));
                         });
-                        ui.label(RichText::new(format!("{} wants to merge {} into {}", d.pr.author, d.pr.source_branch, d.pr.target_branch)).color(pal.text_weak));
+                        // branch names: click the source to see every change of the pull request
+                        let ch = v.changes.as_ref();
+                        ui.label(RichText::new(format!("{} wants to merge", d.pr.author)).color(pal.text_weak));
+                        let src_tip = if let Some(c) = ch { format!("{} · {}\nClick to see the changes it brings", c.source_ref, &c.tip.to_string()[..8]) } else { "Fetch the branch to see its changes".into() };
+                        if branch_chip(ui, &d.pr.source_branch, pal.accent).on_hover_text(src_tip).clicked() {
+                            if let Some(c) = ch {
+                                act = Some(A::ShowRange(c.base, c.tip));
+                            }
+                        }
+                        ui.label(RichText::new("into").color(pal.text_weak));
+                        let tgt_tip = if let Some(c) = ch { format!("{} · {}\nClick to see its latest commit", c.target_ref, &c.target_tip.to_string()[..8]) } else { String::new() };
+                        if branch_chip(ui, &d.pr.target_branch, pal.text_weak).on_hover_text(tgt_tip).clicked() {
+                            if let Some(c) = ch {
+                                act = Some(A::SelectCommit(c.target_tip));
+                            }
+                        }
                     });
                     ui.label(RichText::new(format!("+{} -{} in {} file(s) · created {} · updated {}", d.additions, d.deletions, d.changed_files, d.pr.created, d.pr.updated)).size(11.0).color(pal.text_weak));
                     ui.add_space(8.0);
@@ -615,6 +756,71 @@ pub fn show_center(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
                         }
                         ui.add_space(6.0);
                     }
+                    // ------------------------------------------------ changes
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Changes").strong());
+                        if let Some(c) = &v.changes {
+                            ui.label(RichText::new(format!("{} → {}", c.source_ref, c.target_ref)).size(11.0).color(pal.text_weak))
+                                .on_hover_text("Computed from the branches of this repository: fetch to get the latest commits of the pull request");
+                        }
+                        if v.changes_loading {
+                            ui.spinner();
+                        }
+                        let tip = if d.pr.source_clone_url.is_some() { "Fetch the branch from the fork (adds a remote pr-N)" } else { "Fetch the branch from the remote" };
+                        if ui.small_button(format!("{} Fetch {}", icon::FETCH, d.pr.source_branch)).on_hover_text(tip).clicked() {
+                            act = Some(A::FetchPr(d.pr.clone()));
+                        }
+                    });
+                    if let Some(e) = &v.changes_error {
+                        ui.label(RichText::new(format!("{e}. Fetch it to see the commits and the code of the pull request.")).color(pal.text_weak));
+                    }
+                    if let Some(c) = &v.changes {
+                        let (base, tip) = (c.base, c.tip);
+                        if c.commits.is_empty() {
+                            ui.label(RichText::new(format!("{} has no commit that {} does not already have (merged?).", c.source_ref, c.target_ref)).color(pal.text_weak));
+                        }
+                        let n = if c.truncated { format!("{}+", c.commits.len()) } else { c.commits.len().to_string() };
+                        egui::CollapsingHeader::new(RichText::new(format!("Commits ({n})")).strong()).id_salt("pr_commits").default_open(c.commits.len() <= 30).show(ui, |ui| {
+                            for cm in &c.commits {
+                                let r = commit_row(ui, cm, selected_commit == Some(cm.oid), &pal);
+                                let r = r.on_hover_text("Click: show this commit's files in the right panel · Double-click: show it in the graph");
+                                if r.double_clicked() {
+                                    act = Some(A::ShowInGraph(cm.oid));
+                                } else if r.clicked() {
+                                    act = Some(A::SelectCommit(cm.oid));
+                                }
+                                r.context_menu(|ui| {
+                                    if ui.button("Show changes").clicked() {
+                                        act = Some(A::SelectCommit(cm.oid));
+                                        ui.close();
+                                    }
+                                    if ui.button("Show in graph").clicked() {
+                                        act = Some(A::ShowInGraph(cm.oid));
+                                        ui.close();
+                                    }
+                                    if ui.button("Copy SHA").clicked() {
+                                        ui.ctx().copy_text(cm.oid.to_string());
+                                        ui.close();
+                                    }
+                                });
+                            }
+                        });
+                        let (adds, dels) = c.files.iter().fold((0, 0), |(a, d), f| (a + f.additions, d + f.deletions));
+                        let title = format!("Files changed ({})  +{adds} −{dels}", c.files.len());
+                        egui::CollapsingHeader::new(RichText::new(title).strong()).id_salt("pr_files").default_open(true).show(ui, |ui| {
+                            if ui.small_button("Show all in the right panel").on_hover_text("Lists every file of the pull request next to the graph").clicked() {
+                                act = Some(A::ShowRange(base, tip));
+                            }
+                            for f in &c.files {
+                                let (r, _) = super::detail::file_row(ui, f, false, cx, None, None);
+                                if r.on_hover_text(format!("{}\nClick to see the code changed by the pull request", f.path)).clicked() {
+                                    act = Some(A::OpenFile(base, tip, f.clone()));
+                                }
+                            }
+                        });
+                    }
+                    ui.add_space(6.0);
                     ui.separator();
                     ui.add(egui::Label::new(if d.pr.body.trim().is_empty() { RichText::new("No description provided.").italics().color(pal.text_weak) } else { RichText::new(&d.pr.body) }).wrap());
                     ui.add_space(10.0);
@@ -692,6 +898,21 @@ pub fn show_center(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
     if let Some(a) = act {
         match a {
             A::Checkout(pr) => checkout_pr(tab, cx, &pr),
+            A::FetchPr(pr) => fetch_pr(tab, cx, &pr),
+            A::ShowRange(base, tip) => tab.select_compare(base, tip, cx.jobs),
+            A::SelectCommit(oid) => tab.select_commit(oid, cx.jobs),
+            A::ShowInGraph(oid) => {
+                if let Some(row) = tab.graph.commits.iter().position(|c| c.oid == oid) {
+                    tab.graph_ui.scroll_to_row = Some(row);
+                }
+                tab.return_view = None;
+                tab.view = CenterView::Graph;
+                tab.select_commit(oid, cx.jobs);
+            }
+            A::OpenFile(base, tip, f) => {
+                tab.select_compare(base, tip, cx.jobs);
+                tab.open_diff(DiffSource::Range(base, tip), &f, false, cx.settings, cx.jobs);
+            }
             A::Branch(is) => {
                 if let Some(o) = tab.head_oid() {
                     tab.dialog = Some(TabDialog::CreateBranch { at: o, name: branch_name_for_issue(&is), checkout: true });
@@ -768,13 +989,44 @@ pub fn show_center(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
 fn finish<T>(tab: &mut RepoTab, cx: &mut Ctx, close: bool, reload: Option<u64>, _x: Option<T>) {
     if close {
         tab.view = CenterView::Graph;
+        tab.return_view = None;
     } else if let Some(n) = reload {
         if let CenterView::Pr(v) = &mut tab.view {
             v.details = None;
             v.error = None;
+            v.changes_sig = None;
         }
         load_pr(tab, cx, n);
     }
+}
+
+/// Clickable branch name of a pull request.
+fn branch_chip(ui: &mut Ui, name: &str, color: Color32) -> egui::Response {
+    let text = RichText::new(format!("{} {name}", icon::BRANCH)).color(color).size(12.0);
+    ui.add(egui::Button::new(text).fill(color.gamma_multiply(0.12)).stroke(egui::Stroke::new(1.0, color.gamma_multiply(0.5))).corner_radius(CornerRadius::same(10)))
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// One commit of a pull request: short SHA, summary, author and age.
+fn commit_row(ui: &mut Ui, c: &crate::git::diff::RangeCommit, selected: bool, pal: &Palette) -> egui::Response {
+    let w = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 24.0), Sense::click());
+    if selected {
+        ui.painter().rect_filled(rect.shrink2(Vec2::new(2.0, 1.0)), CornerRadius::same(5), pal.selection);
+    } else if resp.hovered() {
+        ui.painter().rect_filled(rect.shrink2(Vec2::new(2.0, 1.0)), CornerRadius::same(5), pal.hover);
+    }
+    let y = rect.center().y;
+    let p = ui.painter().with_clip_rect(rect);
+    p.circle_stroke(egui::pos2(rect.left() + 12.0, y), 4.0, egui::Stroke::new(1.5, pal.accent));
+    p.text(egui::pos2(rect.left() + 24.0, y), egui::Align2::LEFT_CENTER, &c.oid.to_string()[..7], egui::FontId::monospace(11.5), pal.text_weak);
+    let right = format!("{} · {}", c.author, super::widgets::relative_time(c.time));
+    let rg = p.layout_no_wrap(right, egui::FontId::proportional(11.0), pal.text_weak);
+    let rw = rg.size().x;
+    p.galley(egui::pos2(rect.right() - rw - 8.0, y - rg.size().y / 2.0), rg, pal.text_weak);
+    let summary_rect = egui::Rect::from_min_max(egui::pos2(rect.left() + 84.0, rect.top()), egui::pos2(rect.right() - rw - 16.0, rect.bottom()));
+    p.with_clip_rect(summary_rect).text(egui::pos2(summary_rect.left(), y), egui::Align2::LEFT_CENTER, &c.summary, egui::FontId::proportional(13.0), pal.text);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 fn comment_box(ui: &mut Ui, c: &Comment, pal: &Palette) {
@@ -1105,9 +1357,21 @@ pub fn prefs_page(app: &mut FalconApp, ui: &mut Ui, st: &mut PrefsInteg, pal: &P
     ui.add_space(8.0);
     let mut remove = None;
     let mut test: Option<usize> = None;
+    let mut edit = None;
+    let mut open_url = None;
+    let mut edit_done = None;
+    let editing = st.editing;
     for (i, a) in app.settings.accounts.iter_mut().enumerate() {
         egui::Frame::group(ui.style()).show(ui, |ui| {
             ui.set_width(ui.available_width());
+            if editing == Some(i) {
+                if let Some(draft) = st.new.as_mut() {
+                    let (done, url) = account_form(ui, draft, pal, true);
+                    edit_done = done;
+                    open_url = open_url.take().or(url);
+                }
+                return;
+            }
             ui.horizontal(|ui| {
                 ui.label(RichText::new(a.provider.label()).strong());
                 ui.label(RichText::new(a.base_url()).color(pal.text_weak));
@@ -1121,6 +1385,9 @@ pub fn prefs_page(app: &mut FalconApp, ui: &mut Ui, st: &mut PrefsInteg, pal: &P
                     if ui.small_button("Test").clicked() {
                         test = Some(i);
                     }
+                    if ui.small_button(format!("{} Edit", icon::PENCIL)).on_hover_text("Change the server address, user, token or certificate option").clicked() {
+                        edit = Some(i);
+                    }
                 });
             });
             if a.provider.needs_host() {
@@ -1128,88 +1395,132 @@ pub fn prefs_page(app: &mut FalconApp, ui: &mut Ui, st: &mut PrefsInteg, pal: &P
             }
         });
     }
+    if let Some(i) = edit {
+        st.new = app.settings.accounts.get(i).cloned();
+        st.editing = Some(i);
+    }
+    match (edit_done, st.editing) {
+        (Some(true), Some(i)) => {
+            if let (Some(mut acc), true) = (st.new.take(), i < app.settings.accounts.len()) {
+                acc.token = acc.token.trim().to_string();
+                acc.display_name.clear();
+                app.settings.accounts[i] = acc;
+                // repositories are matched again against the new address
+                app.integ_cache.repos.clear();
+                test_account(app, i);
+            }
+            st.editing = None;
+        }
+        (Some(false), _) => {
+            st.new = None;
+            st.editing = None;
+        }
+        _ => {}
+    }
     if let Some(i) = remove {
         app.settings.accounts.remove(i);
         app.integ_cache.repos.clear();
+        if st.editing.is_some() {
+            st.new = None;
+            st.editing = None;
+        }
     }
     if let Some(i) = test {
         test_account(app, i);
     }
     ui.add_space(8.0);
-    match &mut st.new {
-        None => {
-            ui.horizontal_wrapped(|ui| {
-                ui.label("Connect:");
-                for p in Provider::ALL {
-                    if ui.button(p.label()).clicked() {
-                        st.new = Some(Account { provider: p, ..Default::default() });
-                    }
-                }
-            });
-        }
-        Some(a) => {
-            let mut done = None;
-            egui::Frame::group(ui.style()).show(ui, |ui| {
-                ui.label(RichText::new(format!("Connect {}", a.provider.label())).strong());
-                ui.label(RichText::new(a.provider.token_help()).size(11.0).color(pal.text_weak));
-                egui::Grid::new("newacc").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
-                    if a.provider.needs_host() {
-                        ui.label(if a.provider == Provider::Jira { "Base URL" } else { "Host" });
-                        let hint = match a.provider {
-                            Provider::Jira => "https://yourcompany.atlassian.net",
-                            Provider::Gitea => "git.mycompany.local:3000",
-                            _ => "git.mycompany.com",
-                        };
-                        ui.add(egui::TextEdit::singleline(&mut a.host).hint_text(hint).desired_width(300.0));
-                        ui.end_row();
-                    }
-                    let user_label = match a.provider {
-                        Provider::Bitbucket => Some("Username / e-mail"),
-                        Provider::BitbucketServer => Some("Username"),
-                        Provider::AzureDevOps => Some("Organization"),
-                        Provider::Jira => Some("E-mail (Cloud)"),
-                        Provider::Trello => Some("API key"),
-                        _ => None,
-                    };
-                    if let Some(l) = user_label {
-                        ui.label(l);
-                        ui.add(egui::TextEdit::singleline(&mut a.username).desired_width(300.0));
-                        ui.end_row();
-                    }
-                    ui.label("Token");
-                    ui.add(egui::TextEdit::singleline(&mut a.token).password(true).desired_width(300.0));
-                    ui.end_row();
-                });
-                if a.provider.needs_host() {
-                    insecure_tls_checkbox(ui, a, pal);
-                }
-                ui.horizontal(|ui| {
-                    if ui.add_enabled(!a.token.trim().is_empty() && (!a.provider.needs_host() || !a.host.trim().is_empty()), egui::Button::new("Connect")).clicked() {
-                        done = Some(true);
-                    }
-                    if ui.button("Cancel").clicked() {
-                        done = Some(false);
-                    }
-                    if let Some(url) = token_url(a) {
-                        if ui.link("Create a token…").clicked() {
-                            app.actions.push(Action::OpenUrl(url));
+    if st.editing.is_none() {
+        match &mut st.new {
+            None => {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Connect:");
+                    for p in Provider::ALL {
+                        if ui.button(p.label()).clicked() {
+                            st.new = Some(Account { provider: p, ..Default::default() });
                         }
                     }
                 });
-            });
-            match done {
-                Some(true) => {
-                    let mut acc = st.new.take().unwrap();
-                    acc.token = acc.token.trim().to_string();
-                    app.settings.accounts.push(acc);
-                    let i = app.settings.accounts.len() - 1;
-                    test_account(app, i);
+            }
+            Some(a) => {
+                let mut done = None;
+                egui::Frame::group(ui.style()).show(ui, |ui| {
+                    let (d, url) = account_form(ui, a, pal, false);
+                    done = d;
+                    open_url = open_url.take().or(url);
+                });
+                match done {
+                    Some(true) => {
+                        let mut acc = st.new.take().unwrap();
+                        acc.token = acc.token.trim().to_string();
+                        app.settings.accounts.push(acc);
+                        let i = app.settings.accounts.len() - 1;
+                        test_account(app, i);
+                    }
+                    Some(false) => st.new = None,
+                    None => {}
                 }
-                Some(false) => st.new = None,
-                None => {}
             }
         }
     }
+    if let Some(url) = open_url {
+        app.actions.push(Action::OpenUrl(url));
+    }
+}
+
+/// Fields of an account being connected or edited. Returns Some(true) on Connect / Save,
+/// Some(false) on Cancel, and the token page to open.
+fn account_form(ui: &mut Ui, a: &mut Account, pal: &Palette, editing: bool) -> (Option<bool>, Option<String>) {
+    let mut done = None;
+    let mut url = None;
+    let verb = if editing { "Edit" } else { "Connect" };
+    ui.label(RichText::new(format!("{verb} {}", a.provider.label())).strong());
+    ui.label(RichText::new(a.provider.token_help()).size(11.0).color(pal.text_weak));
+    egui::Grid::new(("accform", editing)).num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
+        if a.provider.needs_host() {
+            ui.label(if a.provider == Provider::Jira { "Base URL" } else { "Host" });
+            let hint = match a.provider {
+                Provider::Jira => "https://yourcompany.atlassian.net",
+                Provider::Gitea => "git.mycompany.local:3000",
+                _ => "git.mycompany.com",
+            };
+            ui.add(egui::TextEdit::singleline(&mut a.host).hint_text(hint).desired_width(300.0));
+            ui.end_row();
+        }
+        let user_label = match a.provider {
+            Provider::Bitbucket => Some("Username / e-mail"),
+            Provider::BitbucketServer => Some("Username"),
+            Provider::AzureDevOps => Some("Organization"),
+            Provider::Jira => Some("E-mail (Cloud)"),
+            Provider::Trello => Some("API key"),
+            _ => None,
+        };
+        if let Some(l) = user_label {
+            ui.label(l);
+            ui.add(egui::TextEdit::singleline(&mut a.username).desired_width(300.0));
+            ui.end_row();
+        }
+        ui.label("Token");
+        ui.add(egui::TextEdit::singleline(&mut a.token).password(true).desired_width(300.0));
+        ui.end_row();
+    });
+    if a.provider.needs_host() {
+        insecure_tls_checkbox(ui, a, pal);
+    }
+    ui.horizontal(|ui| {
+        let ok = !a.token.trim().is_empty() && (!a.provider.needs_host() || !a.host.trim().is_empty());
+        if ui.add_enabled(ok, egui::Button::new(if editing { "Save" } else { "Connect" })).clicked() {
+            done = Some(true);
+        }
+        if ui.button("Cancel").clicked() {
+            done = Some(false);
+        }
+        if let Some(u) = token_url(a) {
+            if ui.link(if editing { "Create a new token…" } else { "Create a token…" }).clicked() {
+                url = Some(u);
+            }
+        }
+    });
+    (done, url)
 }
 
 fn token_url(a: &Account) -> Option<String> {

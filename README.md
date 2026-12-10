@@ -143,7 +143,16 @@ dépôts sont reconnus quel que soit le port de leur remote (HTTPS ou SSH). Les 
 autorité installée sur le poste sont acceptés ; pour un certificat auto-signé, l'option *Accept a
 self-signed certificate* (Gitea, GitHub Enterprise, GitLab Self-Managed, Bitbucket Server, Jira) désactive la
 vérification pour ce serveur seulement (API et clone / fetch / push HTTPS ; avec l'option « git du système »,
-c'est la configuration de git qui s'applique).
+c'est la configuration de git qui s'applique). Les redirections du serveur (dépôt renommé ou transféré) sont
+suivies en gardant le jeton sur le même serveur, et un sous-chemin perdu derrière un reverse proxy est rétabli.
+Un 404 est expliqué (dépôt introuvable ou invisible avec ce jeton, pull requests / issues désactivées).
+
+Les comptes se modifient sur place (*Edit* : adresse, utilisateur, jeton, certificat) puis sont testés à nouveau.
+
+**Vue pull request** : section *Changes* avec les **commits** et les **fichiers modifiés** de la PR, calculés depuis
+les branches du dépôt (*Fetch* récupère la branche, forks inclus). Un clic sur un fichier ouvre le diff du code de
+la PR, un clic sur un commit affiche ses fichiers dans le panneau de droite (double-clic : le montre dans le
+graphe), un clic sur la branche source liste toutes les modifications à droite. Fermer le diff ramène à la PR.
 
 ### Mises à jour automatiques
 FalconGit consulte la dernière release GitHub du dépôt (`repository` de `Cargo.toml`) au démarrage,

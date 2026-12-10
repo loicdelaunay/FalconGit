@@ -24,7 +24,7 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
     }
 }
 
-fn file_row(ui: &mut Ui, f: &FileChange, selected: bool, cx: &Ctx, tree_depth: Option<usize>, hover_btn: Option<(&str, &str)>) -> (egui::Response, bool) {
+pub(crate) fn file_row(ui: &mut Ui, f: &FileChange, selected: bool, cx: &Ctx, tree_depth: Option<usize>, hover_btn: Option<(&str, &str)>) -> (egui::Response, bool) {
     let pal = cx.pal;
     let w = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 24.0), Sense::click());

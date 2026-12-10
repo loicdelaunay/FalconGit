@@ -256,6 +256,8 @@ pub struct RepoTab {
     pub load_gen: u64,
     pub status_gen: u64,
     pub refs_signature: u64,
+    /// view to go back to when the diff opened from it (a pull request) is closed
+    pub return_view: Option<CenterView>,
     pub selection: Selection,
     pub details: HashMap<Oid, CommitDetails>,
     pub details_pending: HashSet<Oid>,
@@ -309,6 +311,7 @@ impl RepoTab {
             load_gen: 0,
             status_gen: 0,
             refs_signature: 0,
+            return_view: None,
             selection: Selection::None,
             details: HashMap::new(),
             details_pending: HashSet::new(),
@@ -594,6 +597,12 @@ impl RepoTab {
             _ => None,
         };
         let (mode, full_file) = keep.unwrap_or((settings.diff_mode, false));
+        match self.view {
+            // closing the diff goes back to the pull request / issue it was opened from
+            CenterView::Pr(_) | CenterView::Issue(_) => self.return_view = Some(std::mem::replace(&mut self.view, CenterView::Graph)),
+            CenterView::Diff(_) => {}
+            _ => self.return_view = None,
+        }
         self.view = CenterView::Diff(Box::new(DiffState {
             source,
             path: file.path.clone(),
@@ -611,6 +620,11 @@ impl RepoTab {
             drag_select: false,
         }));
         self.load_diff(settings, jobs);
+    }
+
+    /// Closes a diff: back to the view it was opened from, else the graph.
+    pub fn close_diff(&mut self) {
+        self.view = self.return_view.take().unwrap_or(CenterView::Graph);
     }
 
     pub fn load_diff(&mut self, settings: &Settings, jobs: &Jobs) {

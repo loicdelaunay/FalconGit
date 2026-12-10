@@ -581,6 +581,7 @@ impl FalconApp {
                 match &mut tab.view {
                     // first Esc clears the selected lines of a diff, the next one closes it
                     crate::tab::CenterView::Diff(d) if !d.selected.is_empty() => d.selected.clear(),
+                    crate::tab::CenterView::Diff(_) => tab.close_diff(),
                     _ => tab.view = crate::tab::CenterView::Graph,
                 }
             }

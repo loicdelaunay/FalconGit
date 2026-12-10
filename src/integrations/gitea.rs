@@ -3,7 +3,7 @@
 //! The server address may carry a port and a sub-path (`git.corp.local:3000`,
 //! `intranet.corp/gitea`) and use plain http for internal servers.
 
-use super::http::{arr, b, enc, s, u, Http, Paging};
+use super::http::{arr, b, enc, s, status_of, u, Http, Paging};
 use super::*;
 use crate::settings::Account;
 use anyhow::Result;
@@ -29,6 +29,29 @@ impl Gitea {
 
     fn repo_path(r: &RepoRef) -> String {
         format!("/repos/{}/{}", enc(&r.owner), enc(&r.name))
+    }
+
+    /// Turns a 404 on a repository list into the actual reason.
+    fn explain_not_found(&self, r: &RepoRef, unit: &str, e: anyhow::Error) -> anyhow::Error {
+        if status_of(&e) != Some(404) {
+            return e;
+        }
+        match self.http.get(&Self::repo_path(r)) {
+            Err(e2) if status_of(&e2) == Some(404) => anyhow::anyhow!(
+                "Repository {} not found on {}, or not visible with this token (check the account's access to it and the token's repository permission)",
+                r.path(),
+                self.web
+            ),
+            Ok(v) => {
+                let (flag, what) = if unit == "pulls" { ("has_pull_requests", "Pull requests") } else { ("has_issues", "Issues") };
+                if v[flag].as_bool() == Some(false) {
+                    anyhow::anyhow!("{what} are disabled for {} on the server", s(&v["full_name"]))
+                } else {
+                    e
+                }
+            }
+            Err(_) => e,
+        }
     }
 }
 
@@ -157,7 +180,10 @@ impl Hosting for Gitea {
     }
 
     fn list_prs(&self, r: &RepoRef) -> Result<Vec<PullRequest>> {
-        let items = self.http.get_paged(&format!("{}/pulls?state=open&sort=recentupdate&limit=50", Self::repo_path(r)), Paging::LinkHeader, 300)?;
+        let items = self
+            .http
+            .get_paged(&format!("{}/pulls?state=open&sort=recentupdate&limit=50", Self::repo_path(r)), Paging::LinkHeader, 300)
+            .map_err(|e| self.explain_not_found(r, "pulls", e))?;
         Ok(items.iter().map(pr).collect())
     }
 
@@ -254,7 +280,10 @@ impl Hosting for Gitea {
     }
 
     fn list_issues(&self, r: &RepoRef) -> Result<Vec<Issue>> {
-        let items = self.http.get_paged(&format!("{}/issues?state=open&type=issues&limit=50", Self::repo_path(r)), Paging::LinkHeader, 300)?;
+        let items = self
+            .http
+            .get_paged(&format!("{}/issues?state=open&type=issues&limit=50", Self::repo_path(r)), Paging::LinkHeader, 300)
+            .map_err(|e| self.explain_not_found(r, "issues", e))?;
         Ok(items.iter().filter(|v| v["pull_request"].is_null()).map(issue).collect())
     }
 
