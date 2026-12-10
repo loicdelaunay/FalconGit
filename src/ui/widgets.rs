@@ -156,6 +156,45 @@ pub fn change_color(kind: ChangeKind, pal: &Palette) -> Color32 {
     }
 }
 
+/// Coloured pill "<icon> <text>" painted from `left_center`; returns its rect.
+pub fn paint_count_pill(painter: &egui::Painter, left_center: Pos2, ic: &str, text: &str, color: Color32, pal: &Palette) -> Rect {
+    let font = FontId::proportional(11.5);
+    let g = painter.layout_no_wrap(format!("{ic} {text}"), font, color);
+    let size = Vec2::new(g.size().x + 14.0, 18.0);
+    let rect = Rect::from_min_size(Pos2::new(left_center.x, left_center.y - size.y / 2.0), size);
+    let fill = if pal.dark { color.gamma_multiply(0.20) } else { color.gamma_multiply(0.14) };
+    painter.rect_filled(rect, CornerRadius::same(9), fill);
+    painter.rect_stroke(rect, CornerRadius::same(9), Stroke::new(1.0, color.gamma_multiply(0.55)), StrokeKind::Inside);
+    painter.galley(Pos2::new(rect.left() + 7.0, rect.center().y - g.size().y / 2.0), g, color);
+    rect
+}
+
+/// Coloured pill laid out as a widget (see [`paint_count_pill`]).
+pub fn count_pill(ui: &mut Ui, ic: &str, text: &str, color: Color32, pal: &Palette) -> Response {
+    let w = ui.fonts_mut(|f| f.layout_no_wrap(format!("{ic} {text}"), FontId::proportional(11.5), color).size().x) + 14.0;
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 20.0), Sense::hover());
+    paint_count_pill(ui.painter(), rect.left_center(), ic, text, color, pal);
+    resp
+}
+
+/// Number of modified / added / deleted files (each path counted once).
+pub fn change_counts<'a>(files: impl Iterator<Item = &'a crate::git::FileChange>) -> (usize, usize, usize) {
+    let mut seen = std::collections::HashSet::new();
+    let (mut m, mut a, mut d) = (0, 0, 0);
+    for f in files {
+        if !seen.insert(f.path.as_str()) {
+            continue;
+        }
+        match f.kind {
+            ChangeKind::Modified | ChangeKind::Renamed | ChangeKind::Typechange | ChangeKind::Conflicted => m += 1,
+            ChangeKind::Added | ChangeKind::Untracked | ChangeKind::Copied => a += 1,
+            ChangeKind::Deleted => d += 1,
+            ChangeKind::Unchanged => {}
+        }
+    }
+    (m, a, d)
+}
+
 /// Small coloured badge with the change letter.
 pub fn change_badge(ui: &mut Ui, kind: ChangeKind, pal: &Palette) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(16.0, 16.0), Sense::hover());

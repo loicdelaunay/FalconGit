@@ -258,19 +258,16 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
             let g = mp.layout_no_wrap(label, FontId::proportional(13.0), pal.text_weak);
             let gw = g.size().x;
             mp.galley(Pos2::new(mrect.left(), y - g.size().y / 2.0), g, pal.text_weak);
-            let counts = format!(
-                "  {} {}   {} {}   {} {}",
-                icon::PENCIL,
-                tab.status.unstaged.iter().filter(|f| f.kind == crate::git::ChangeKind::Modified).count()
-                    + tab.status.staged.iter().filter(|f| f.kind == crate::git::ChangeKind::Modified).count(),
-                icon::PLUS,
-                tab.status.unstaged.iter().filter(|f| f.kind == crate::git::ChangeKind::Untracked).count()
-                    + tab.status.staged.iter().filter(|f| f.kind == crate::git::ChangeKind::Added).count(),
-                icon::MINUS,
-                tab.status.unstaged.iter().chain(tab.status.staged.iter()).filter(|f| f.kind == crate::git::ChangeKind::Deleted).count(),
-            );
             if total > 0 {
-                mp.text(Pos2::new(mrect.left() + gw + 8.0, y), Align2::LEFT_CENTER, counts, FontId::proportional(11.5), pal.text_weak);
+                // coloured pills: modified / added / deleted files
+                let st = &tab.status;
+                let (m, a, d) = widgets::change_counts(st.conflicted.iter().chain(st.unstaged.iter()).chain(st.staged.iter()));
+                let mut x = mrect.left() + gw + 10.0;
+                for (n, ic, color) in [(m, icon::PENCIL, widgets::change_color(crate::git::ChangeKind::Modified, &pal)), (a, icon::PLUS, pal.success), (d, icon::MINUS, pal.error)] {
+                    if n > 0 {
+                        x = widgets::paint_count_pill(&mp, Pos2::new(x, y), ic, &n.to_string(), color, &pal).right() + 5.0;
+                    }
+                }
             }
         }
 

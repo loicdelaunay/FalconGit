@@ -309,14 +309,15 @@ fn files_toolbar(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx, files: &[FileChan
     let deleted = count(&[ChangeKind::Deleted]);
     egui::Frame::new().inner_margin(egui::Margin::symmetric(10, 4)).show(ui, |ui| {
         ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 5.0;
             if modified > 0 {
-                ui.label(RichText::new(format!("{} {modified} modified", icon::PENCIL)).color(widgets::change_color(ChangeKind::Modified, &pal)).size(12.0));
+                widgets::count_pill(ui, icon::PENCIL, &format!("{modified} modified"), widgets::change_color(ChangeKind::Modified, &pal), &pal);
             }
             if added > 0 {
-                ui.label(RichText::new(format!("{} {added} added", icon::PLUS)).color(pal.success).size(12.0));
+                widgets::count_pill(ui, icon::PLUS, &format!("{added} added"), pal.success, &pal);
             }
             if deleted > 0 {
-                ui.label(RichText::new(format!("{} {deleted} deleted", icon::MINUS)).color(pal.error).size(12.0));
+                widgets::count_pill(ui, icon::MINUS, &format!("{deleted} deleted"), pal.error, &pal);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ignore_ws_toggle(ui, cx, n_noise, false) {

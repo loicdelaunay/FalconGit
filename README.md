@@ -26,7 +26,7 @@ pas de runtime, pas de DLL à côté.
   de la branche, avec cache disque de 7 jours et initiales en repli (désactivable dans Préférences › UI)
 - Colonnes **Branche/Tag · Graphe · Message · Auteur · Date · SHA** redimensionnables / masquables
 - Pastilles de branches (local + distant fusionnés), tags, HEAD détaché, « +N » avec infobulle
-- Ligne **// WIP** avec compteurs de modifications ; le commit actuellement checkout (HEAD) garde un léger
+- Ligne **// WIP** avec des pastilles de couleur pour les fichiers modifiés, ajoutés et supprimés (aussi en tête de la liste des fichiers) ; le commit actuellement checkout (HEAD) garde un léger
   fond pour savoir où l'on en est d'un coup d'œil
 - **Indicateur de progression circulaire** pendant une action (push, pull, fetch, merge, rebase, checkout,
   actions par glisser-déposer…) : pastille flottante au-dessus de la vue centrale avec l'action, sa progression
