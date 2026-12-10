@@ -26,7 +26,12 @@ pas de runtime, pas de DLL à côté.
   de la branche, avec cache disque de 7 jours et initiales en repli (désactivable dans Préférences › UI)
 - Colonnes **Branche/Tag · Graphe · Message · Auteur · Date · SHA** redimensionnables / masquables
 - Pastilles de branches (local + distant fusionnés), tags, HEAD détaché, « +N » avec infobulle
-- Ligne **// WIP** avec compteurs de modifications
+- Ligne **// WIP** avec compteurs de modifications ; le commit actuellement checkout (HEAD) garde un léger
+  fond pour savoir où l'on en est d'un coup d'œil
+- **Indicateur de progression circulaire** pendant une action (push, pull, fetch, merge, rebase, checkout,
+  actions par glisser-déposer…) : pastille flottante au-dessus de la vue centrale avec l'action, sa progression
+  et sa durée, et anneau à la place de l'icône des boutons Pull / Push (proportionnel quand Git donne un
+  pourcentage ou un nombre d'objets)
 - Rendu virtualisé (seules les lignes visibles sont dessinées) — 20 000 commits par défaut, « charger plus »
 - Recherche (Ctrl+F) par message, auteur, e-mail ou SHA ; navigation clavier ↑/↓
 - Sélection de deux commits (Ctrl/Maj+clic) pour **comparer**
@@ -55,7 +60,9 @@ déploie toutes ses branches/tags pour pouvoir glisser celle que l'on veut.
   case **View all files** (arborescence complète du commit)
 - **Zone de staging** : fichiers non indexés / indexés / en conflit, stage/unstage par fichier ou dossier,
   tout indexer, discard, ignorer (`.gitignore`), stash d'un fichier, résumé + description,
-  compteur de longueur, **amend**, Ctrl+Entrée pour commiter
+  compteur de longueur, **amend**, Ctrl+Entrée pour commiter ; interrupteur **Push after commit** (mémorisé) qui
+  pousse la branche juste après le commit vers son upstream (affiché à côté), ou ouvre le choix du remote si
+  elle n'en a pas ; Ctrl+Maj+Entrée = commit + push ponctuel
 
 ### Diff
 - Modes **Hunk**, **Inline** (fichier complet) et **Split** (côte à côte), lignes complètes avec défilement horizontal
@@ -63,7 +70,16 @@ déploie toutes ses branches/tags pour pouvoir glisser celle que l'on veut.
 - **Coloration syntaxique** (Rust, C/C++/C#/Java/JS/TS/Go/Kotlin/Swift…, Python, shell, Ruby, SQL, HTML/XML, CSS, JSON/YAML/TOML)
   par-dessus le fond vert / rouge des ajouts / suppressions
 - Surlignage intra-ligne des mots modifiés
-- **Stage / unstage / discard par hunk ou par ligne** (clic dans la gouttière, Maj+clic pour une plage)
+- **Stage / unstage / discard partiel, façon GitKraken**, dans les trois modes :
+  - **une ligne** : au survol d'une ligne modifiée, bouton **+** (stage) et corbeille (discard), ou **−** (unstage)
+    dans le diff indexé
+  - **un bloc** (suite de lignes modifiées) : au survol, barre d'accent sur le bloc et boutons **Stage block** /
+    **Discard block** (ou **Unstage block**) à sa droite ; en mode Hunk, boutons **Stage / Discard / Unstage Hunk**
+  - **une sélection** : clic sur les numéros de ligne, glisser dessus ou Maj+clic pour une plage (en Split, la
+    sélection reste du côté où elle a commencé), puis barre flottante « Stage / Discard N lines » ; Échap vide
+    la sélection
+  - clic droit sur une ligne : toutes les actions (ligne, bloc, hunk, sélection) et « Copy line » ;
+    confirmation avant un discard ; plusieurs hunks sont appliqués en une seule opération
 - Historique du fichier (avec suivi des renommages) et **blame**
 - **Ignore whitespace** (dans la liste des fichiers et dans le diff) : masque les fichiers dont seuls les
   espaces, les fins de ligne (CRLF / LF) ou le mode (bit exécutable) changent — badges `EOL` / `WS` / `MODE`,

@@ -282,6 +282,19 @@ impl FalconApp {
                     Some(FollowUp::OfferForcePush { remote, local, remote_branch }) => {
                         tab.dialog = Some(ui::dialogs::TabDialog::ForcePush { remote, local, remote_branch });
                     }
+                    Some(FollowUp::PushAfterCommit { branch, upstream }) => match (branch, upstream) {
+                        (Some(b), Some((remote, rb))) => tab.push_to(&jobs, &settings, remote, b, rb, false, false),
+                        (Some(b), None) => match &tab.info {
+                            // no upstream yet: same dialog as the Push button
+                            Some(info) => tab.dialog = Some(ui::dialogs::TabDialog::push_upstream(&b, info)),
+                            None => tab.log(format!("Not pushed: {b} has no upstream"), false),
+                        },
+                        (None, _) => {
+                            let m = "Committed, but not pushed: no branch is checked out (detached HEAD)".to_string();
+                            tab.log(m.clone(), false);
+                            toast = Some((ToastKind::Warning, m));
+                        }
+                    },
                     None => {}
                 }
             }
@@ -529,7 +542,11 @@ impl FalconApp {
                 tab.redo(&jobs);
             }
             if !tab.view.is_graph() && tab.dialog.is_none() && pressed(sc(Modifiers::NONE, Key::Escape)) {
-                tab.view = crate::tab::CenterView::Graph;
+                match &mut tab.view {
+                    // first Esc clears the selected lines of a diff, the next one closes it
+                    crate::tab::CenterView::Diff(d) if !d.selected.is_empty() => d.selected.clear(),
+                    _ => tab.view = crate::tab::CenterView::Graph,
+                }
             }
         }
     }

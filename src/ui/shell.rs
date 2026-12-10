@@ -284,6 +284,7 @@ fn repo_view(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx, global_busy: &[crate:
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
             }
         }
+        let center_rect = ui.max_rect();
         match &tab.view {
             CenterView::Graph => super::graph_view::show(tab, ui, cx),
             CenterView::Diff(_) => super::diff_view::show(tab, ui, cx),
@@ -293,6 +294,7 @@ fn repo_view(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx, global_busy: &[crate:
             CenterView::Pr(_) | CenterView::Issue(_) => super::integrations_ui::show_center(tab, ui, cx),
             CenterView::Editor(_) => super::editor::show(tab, ui, cx),
         }
+        activity_pill(tab, ui, center_rect, &cx.pal);
     });
 
     super::dialogs::show(tab, ui.ctx(), cx);
@@ -333,6 +335,52 @@ fn state_banner(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
                     }
                 });
             });
+        });
+}
+
+/// Floating pill over the central view while an action runs (after a short delay, so that quick
+/// actions do not flash): circular progress, what is running and its progress.
+fn activity_pill(tab: &RepoTab, ui: &Ui, area: egui::Rect, pal: &Palette) {
+    const DELAY: f32 = 0.3;
+    let shown: Vec<&crate::tab::Busy> = tab.busy.iter().filter(|b| b.label != "Auto-fetch").collect();
+    let Some(b) = shown.iter().find(|b| b.started.elapsed().as_secs_f32() >= DELAY) else {
+        if let Some(b) = shown.first() {
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs_f32((DELAY - b.started.elapsed().as_secs_f32()).max(0.01)));
+        }
+        return;
+    };
+    // above the bar of the selected lines of a diff
+    let lift = if matches!(&tab.view, CenterView::Diff(d) if !d.selected.is_empty()) { 64.0 } else { 18.0 };
+    egui::Area::new(egui::Id::unique(("activity_pill", tab.id)))
+        .order(egui::Order::Middle)
+        .interactable(false)
+        .pivot(Align2::CENTER_BOTTOM)
+        .fixed_pos(egui::pos2(area.center().x, area.bottom() - lift))
+        .show(ui.ctx(), |ui| {
+            Frame::new()
+                .fill(pal.panel)
+                .stroke(Stroke::new(1.0, pal.border))
+                .corner_radius(CornerRadius::same(18))
+                .shadow(egui::epaint::Shadow { offset: [0, 4], blur: 14, spread: 0, color: Color32::from_black_alpha(90) })
+                .inner_margin(Margin { left: 10, right: 14, top: 7, bottom: 7 })
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let (r, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
+                        widgets::progress_ring(ui, r.center(), 8.0, widgets::progress_fraction(&b.progress), pal.accent, pal);
+                        ui.label(RichText::new(format!("{}…", b.label)).strong());
+                        if !b.progress.is_empty() {
+                            let p: String = b.progress.chars().take(60).collect();
+                            ui.label(RichText::new(p).color(pal.text_weak).size(12.0));
+                        }
+                        let secs = b.started.elapsed().as_secs();
+                        if secs >= 3 {
+                            ui.label(RichText::new(format!("{secs}s")).color(pal.text_weak).size(12.0));
+                        }
+                        if shown.len() > 1 {
+                            ui.label(RichText::new(format!("+{} more", shown.len() - 1)).color(pal.text_weak).size(12.0));
+                        }
+                    });
+                });
         });
 }
 

@@ -2,17 +2,19 @@
 
 use super::Ctx;
 use crate::git::ops::{FlowKind, ResetMode};
-use crate::git::{FileChange, GitFlowConfig, Hunk, RepoInfo};
+use crate::git::{FileChange, GitFlowConfig, RepoInfo};
 use crate::tab::{Done, RepoTab};
 use egui::{Key, RichText};
 use git2::Oid;
-use std::collections::HashSet;
 
 pub enum ConfirmAction {
     Reset(Oid, ResetMode),
     Discard(Vec<FileChange>),
     DiscardAll,
-    DiscardHunk(String, Hunk, Option<HashSet<usize>>),
+    /// discard parts of a file (hunks with their selected lines)
+    DiscardLines(String, Vec<crate::git::diff::PatchPart>),
+    /// information only: OK just closes the dialog
+    Nothing,
     DropStash(usize),
     RemoveRemote(String),
     DeleteRemoteBranch(String),
@@ -453,7 +455,8 @@ fn run_confirm(tab: &mut RepoTab, cx: &mut Ctx, action: ConfirmAction) {
         ConfirmAction::Reset(oid, mode) => tab.reset(cx.jobs, oid, mode),
         ConfirmAction::Discard(files) => tab.discard_files(cx.jobs, files),
         ConfirmAction::DiscardAll => tab.discard_all(cx.jobs),
-        ConfirmAction::DiscardHunk(path, hunk, lines) => tab.apply_lines(cx.jobs, path, hunk, lines, crate::git::diff::PatchMode::Discard),
+        ConfirmAction::DiscardLines(path, parts) => tab.apply_lines(cx.jobs, path, parts, crate::git::diff::PatchMode::Discard),
+        ConfirmAction::Nothing => {}
         ConfirmAction::DropStash(i) => tab.stash_drop(cx.jobs, i),
         ConfirmAction::RemoveRemote(n) => tab.op(cx.jobs, "Remove remote", move |r, _| {
             crate::git::ops::remove_remote(r, &n)?;

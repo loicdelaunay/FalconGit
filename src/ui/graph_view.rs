@@ -158,6 +158,8 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
             _ => vec![],
         };
         let current_match = tab.graph_ui.matches.get(tab.graph_ui.match_idx).copied();
+        // the checked-out commit keeps a light tint, to see where HEAD is at a glance
+        let checked_out_row = tab.head_oid().and_then(|h| graph.index.get(&h).copied());
         for vr in first..last {
             let rect = Rect::from_min_size(Pos2::new(origin.x, origin.y + vr as f32 * ROW_H), Vec2::new(width, ROW_H));
             let r = if wip && vr == 0 { None } else { Some(vr - w) };
@@ -170,6 +172,10 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
                     let c = if current_match == Some(r) { pal.warn.gamma_multiply(0.35) } else { pal.warn.gamma_multiply(0.14) };
                     painter.rect_filled(rect, CornerRadius::ZERO, c);
                 }
+            }
+            if r.is_some() && r == checked_out_row && !is_sel {
+                let lane = r.and_then(|r| graph.rows.get(r)).map(|x| x.lane as usize).unwrap_or(0);
+                painter.rect_filled(rect, CornerRadius::ZERO, lane_color(lane).gamma_multiply(0.12));
             }
             if is_sel {
                 let lane = r.and_then(|r| graph.rows.get(r)).map(|x| x.lane as usize).unwrap_or(0);

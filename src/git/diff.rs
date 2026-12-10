@@ -451,6 +451,9 @@ pub enum PatchMode {
     Discard,
 }
 
+/// Part of a file to stage / unstage / discard: a hunk and its selected lines (`None` = all).
+pub type PatchPart = (Hunk, Option<HashSet<usize>>);
+
 /// Builds a single-hunk unified patch containing only the selected lines.
 /// `selected == None` means the whole hunk.
 pub fn build_partial_patch(path: &str, hunk: &Hunk, selected: Option<&HashSet<usize>>, mode: PatchMode) -> Option<String> {
@@ -631,6 +634,56 @@ mod tests {
         assert_eq!(content, "1\n2\n3\n4\n5\n6\n7\n8\nY\n10\n");
         let _ = std::fs::remove_dir_all(&dir);
     }
+    #[test]
+    fn partial_lines_full_file_and_several_hunks() {
+        let dir = std::env::temp_dir().join(format!("fg-partial-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let repo = Repository::init(&dir).unwrap();
+        let mut cfg = repo.config().unwrap();
+        cfg.set_str("user.name", "t").unwrap();
+        cfg.set_str("user.email", "t@t").unwrap();
+        let base: String = (1..=30).map(|i| format!("{i}\n")).collect();
+        std::fs::write(dir.join("f.txt"), &base).unwrap();
+        super::super::status::stage_all(&repo).unwrap();
+        super::super::ops::commit(&repo, "init", false, None, None).unwrap();
+        // three blocks: an insertion of 2 lines near the top, a change in the middle, a deletion at the end
+        let work = base.replacen("2\n", "2\nA\nB\n", 1).replacen("15\n", "XV\n", 1).replacen("28\n", "", 1);
+        std::fs::write(dir.join("f.txt"), &work).unwrap();
+        let index_text = |repo: &Repository| {
+            let idx = repo.index().unwrap();
+            let e = idx.get_path(std::path::Path::new("f.txt"), 0).unwrap();
+            String::from_utf8(repo.find_blob(e.id).unwrap().content().to_vec()).unwrap()
+        };
+
+        // full-file diff (inline / split views): a single hunk; stage "A" and the deletion of 28
+        let fd = file_diff(&repo, &DiffSource::Unstaged, "f.txt", None, 1_000_000, false).unwrap();
+        assert_eq!(fd.hunks.len(), 1);
+        let h = &fd.hunks[0];
+        let pick = |kind: LineKind, text: &str| h.lines.iter().position(|l| l.kind == kind && l.content == text).unwrap();
+        let sel: HashSet<usize> = [pick(LineKind::Add, "A"), pick(LineKind::Del, "28")].into_iter().collect();
+        apply_partial(&repo, "f.txt", h, Some(&sel), PatchMode::Stage).unwrap();
+        assert_eq!(index_text(&repo), base.replacen("2\n", "2\nA\n", 1).replacen("28\n", "", 1));
+
+        // regular hunks: one line from each hunk, applied bottom-up like the UI does
+        let fd = file_diff(&repo, &DiffSource::Unstaged, "f.txt", None, 3, false).unwrap();
+        assert_eq!(fd.hunks.len(), 2);
+        let line_of = |h: &Hunk, kind: LineKind, text: &str| -> HashSet<usize> { [h.lines.iter().position(|l| l.kind == kind && l.content == text).unwrap()].into_iter().collect() };
+        let parts = [(&fd.hunks[1], line_of(&fd.hunks[1], LineKind::Add, "XV")), (&fd.hunks[0], line_of(&fd.hunks[0], LineKind::Add, "B"))];
+        for (h, sel) in parts {
+            apply_partial(&repo, "f.txt", h, Some(&sel), PatchMode::Stage).unwrap();
+        }
+        // "15" is still in the index: only the addition of XV was staged
+        assert_eq!(index_text(&repo), base.replacen("2\n", "2\nA\nB\n", 1).replacen("15\n", "15\nXV\n", 1).replacen("28\n", "", 1));
+
+        // discard one line of the working copy
+        let fd = file_diff(&repo, &DiffSource::Unstaged, "f.txt", None, 3, false).unwrap();
+        let h = &fd.hunks[0];
+        apply_partial(&repo, "f.txt", h, Some(&line_of(h, LineKind::Del, "15")), PatchMode::Discard).unwrap();
+        let content = std::fs::read_to_string(dir.join("f.txt")).unwrap();
+        assert_eq!(content, work.replacen("XV\n", "15\nXV\n", 1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn whitespace_eol_mode_noise() {
         let dir = std::env::temp_dir().join(format!("fg-noise-{}", std::process::id()));

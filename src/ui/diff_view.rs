@@ -27,7 +27,13 @@ enum SRow {
 }
 
 enum Act {
+    /// whole hunk
     Hunk(usize, PatchMode),
+    /// one block of changed lines (hunk, block)
+    Block(usize, usize, PatchMode),
+    /// one line (hunk, line)
+    Line(usize, usize, PatchMode),
+    /// the selected lines
     Lines(PatchMode),
     Mode(DiffMode),
     Close,
@@ -47,6 +53,7 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
     let mut act: Option<Act> = None;
     let CenterView::Diff(d) = &mut tab.view else { return };
     let wip = matches!(d.source, DiffSource::Unstaged | DiffSource::Staged);
+    let panel = ui.max_rect();
 
     // ------------------------------------------------------------ header
     let compact = ui.available_width() < 980.0;
@@ -63,6 +70,19 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
                 if let Some(f) = &d.file {
                     ui.label(RichText::new(format!("+{}", f.additions)).color(pal.success).size(11.5));
                     ui.label(RichText::new(format!("-{}", f.deletions)).color(pal.error).size(11.5));
+                    if wip && !f.lossy && !f.ws_ignored && !f.hunks.is_empty() {
+                        let verb = if d.staged { "unstage" } else { "stage" };
+                        ui.label(RichText::new(icon::INFO).color(pal.text_weak).size(12.0)).on_hover_text(format!(
+                            "Partial {verb}:\n\
+                             • hover a changed line and click its {} button to {verb} just that line{}\n\
+                             • hover a block of changes and use the buttons at its right to {verb}{} the whole block\n\
+                             • click the line numbers (or drag over them) to select lines, Shift+click for a range\n\
+                             • right-click a line for all the options",
+                            if d.staged { "−" } else { "+" },
+                            if d.staged { "" } else { " (the bin button discards it)" },
+                            if d.staged { "" } else { " or discard" },
+                        ));
+                    }
                 }
             },
             |ui| {
@@ -104,21 +124,6 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
                         }
                     } else if ui.add(egui::Button::new(RichText::new("Stage File").color(Color32::WHITE)).fill(pal.accent)).clicked() {
                         act = Some(Act::StageFile);
-                    }
-                    if !d.selected.is_empty() {
-                        let n = d.selected.len();
-                        if d.staged {
-                            if ui.button(format!("Unstage {n} line(s)")).clicked() {
-                                act = Some(Act::Lines(PatchMode::Unstage));
-                            }
-                        } else {
-                            if ui.button(format!("Discard {n} line(s)")).clicked() {
-                                act = Some(Act::Lines(PatchMode::Discard));
-                            }
-                            if ui.button(RichText::new(format!("Stage {n} line(s)")).strong()).clicked() {
-                                act = Some(Act::Lines(PatchMode::Stage));
-                            }
-                        }
                     }
                 }
             },
@@ -175,6 +180,13 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
         ui.vertical_centered(|ui| ui.spinner());
     }
 
+    // ------------------------------------------------------------ selected lines
+    if let CenterView::Diff(d) = &mut tab.view {
+        if wip && !d.selected.is_empty() {
+            selection_bar(ui, panel, d, &pal, &mut act);
+        }
+    }
+
     // ------------------------------------------------------------ actions
     if let Some(a) = act {
         let CenterView::Diff(d) = &mut tab.view else { return };
@@ -228,43 +240,86 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
                 };
                 super::blame_view::open_blame(tab, cx, path, at)
             }
-            Act::Hunk(h, mode) => {
-                if let Some(hunk) = file.as_ref().and_then(|f| f.hunks.get(h)).cloned() {
-                    if mode == PatchMode::Discard && cx.settings.confirm_dangerous {
-                        tab.dialog = Some(TabDialog::Confirm {
-                            title: "Discard hunk".into(),
-                            text: format!("Discard this hunk from {path}?"),
-                            action: ConfirmAction::DiscardHunk(path, hunk, None),
-                        });
-                    } else {
-                        tab.apply_lines(cx.jobs, path, hunk, None, mode);
-                    }
-                }
-            }
-            Act::Lines(mode) => {
-                // group selected lines per hunk
+            Act::Hunk(..) | Act::Block(..) | Act::Line(..) | Act::Lines(_) => {
                 let Some(f) = file.as_ref() else { return };
-                let mut hunks: Vec<usize> = sel.iter().map(|(h, _)| *h).collect();
-                hunks.sort();
-                hunks.dedup();
-                // apply bottom-up so line numbers of earlier hunks stay valid
-                for h in hunks.into_iter().rev() {
-                    let lines: HashSet<usize> = sel.iter().filter(|(x, _)| *x == h).map(|(_, l)| *l).collect();
-                    if let Some(hunk) = f.hunks.get(h).cloned() {
-                        if mode == PatchMode::Discard && cx.settings.confirm_dangerous {
-                            tab.dialog = Some(TabDialog::Confirm {
-                                title: "Discard lines".into(),
-                                text: format!("Discard {} selected line(s)?", lines.len()),
-                                action: ConfirmAction::DiscardHunk(path.clone(), hunk, Some(lines)),
-                            });
-                            break;
-                        }
-                        tab.apply_lines(cx.jobs, path.clone(), hunk, Some(lines), mode);
+                let plural = |n: usize| if n == 1 { "" } else { "s" };
+                let (mode, parts, what): (PatchMode, Vec<crate::git::diff::PatchPart>, String) = match a {
+                    Act::Hunk(h, mode) => (mode, f.hunks.get(h).cloned().map(|hk| (hk, None)).into_iter().collect(), "this hunk".into()),
+                    Act::Block(h, b, mode) => {
+                        let Some((hk, r)) = f.hunks.get(h).zip(blocks(f).ranges.get(h).and_then(|r| r.get(b)).copied()) else { return };
+                        let lines = block_lines(hk, r);
+                        let n = lines.len();
+                        (mode, vec![(hk.clone(), Some(lines))], format!("this block ({n} line{})", plural(n)))
                     }
+                    Act::Line(h, l, mode) => {
+                        let Some(hk) = f.hunks.get(h) else { return };
+                        (mode, vec![(hk.clone(), Some(HashSet::from([l])))], "this line".into())
+                    }
+                    Act::Lines(mode) => {
+                        let mut by_hunk: std::collections::BTreeMap<usize, HashSet<usize>> = Default::default();
+                        for (h, l) in &sel {
+                            by_hunk.entry(*h).or_default().insert(*l);
+                        }
+                        let parts = by_hunk.into_iter().filter_map(|(h, ls)| f.hunks.get(h).cloned().map(|hk| (hk, Some(ls)))).collect();
+                        (mode, parts, format!("{} selected line{}", sel.len(), plural(sel.len())))
+                    }
+                    _ => return,
+                };
+                if parts.is_empty() {
+                    return;
+                }
+                if mode == PatchMode::Discard && cx.settings.confirm_dangerous {
+                    tab.dialog = Some(TabDialog::Confirm {
+                        title: "Discard changes".into(),
+                        text: format!("Discard {what} from {path}?"),
+                        action: ConfirmAction::DiscardLines(path, parts),
+                    });
+                } else {
+                    tab.apply_lines(cx.jobs, path, parts, mode);
                 }
             }
         }
     }
+}
+
+/// Floating bar at the bottom of the diff with the actions on the selected lines (it does not
+/// move the lines, so a drag selection is not disturbed).
+fn selection_bar(ui: &Ui, panel: Rect, d: &mut DiffState, pal: &Palette, act: &mut Option<Act>) {
+    let n = d.selected.len();
+    let lines = format!("{n} line{}", if n == 1 { "" } else { "s" });
+    egui::Area::new(egui::Id::unique(("diff_selection_bar", d.path.as_str())))
+        .order(egui::Order::Middle)
+        .pivot(egui::Align2::CENTER_BOTTOM)
+        .fixed_pos(Pos2::new(panel.center().x, panel.bottom() - 14.0))
+        .show(ui.ctx(), |ui| {
+            egui::Frame::new()
+                .fill(pal.panel)
+                .stroke(egui::Stroke::new(1.0, pal.accent))
+                .corner_radius(CornerRadius::same(8))
+                .shadow(egui::epaint::Shadow { offset: [0, 4], blur: 14, spread: 0, color: Color32::from_black_alpha(90) })
+                .inner_margin(egui::Margin::symmetric(12, 6))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(format!("{lines} selected")).strong());
+                        ui.add_space(8.0);
+                        if d.staged {
+                            if ui.add(egui::Button::new(RichText::new(format!("{} Unstage {lines}", icon::MINUS)).color(Color32::WHITE)).fill(pal.accent)).clicked() {
+                                *act = Some(Act::Lines(PatchMode::Unstage));
+                            }
+                        } else {
+                            if ui.add(egui::Button::new(RichText::new(format!("{} Stage {lines}", icon::PLUS)).color(Color32::WHITE)).fill(pal.accent)).clicked() {
+                                *act = Some(Act::Lines(PatchMode::Stage));
+                            }
+                            if ui.button(format!("{} Discard {lines}", icon::TRASH)).clicked() {
+                                *act = Some(Act::Lines(PatchMode::Discard));
+                            }
+                        }
+                        if ui.button(icon::CROSS).on_hover_text("Clear the selection (Esc)").clicked() {
+                            d.selected.clear();
+                        }
+                    });
+                });
+        });
 }
 
 /// Explains file mode / line-ending / whitespace changes above the hunks.
@@ -535,44 +590,200 @@ fn pairs(h: &crate::git::Hunk) -> Vec<Option<usize>> {
     out
 }
 
+/// Change blocks: runs of added / deleted lines between context lines.
+struct Blocks {
+    /// per hunk, per line: the block the line belongs to
+    of: Vec<Vec<Option<usize>>>,
+    /// per hunk: line range (start..end) of each block
+    ranges: Vec<Vec<(usize, usize)>>,
+}
+
+fn blocks(f: &FileDiff) -> Blocks {
+    let mut of = Vec::with_capacity(f.hunks.len());
+    let mut ranges = Vec::with_capacity(f.hunks.len());
+    for h in &f.hunks {
+        let mut o = vec![None; h.lines.len()];
+        let mut r: Vec<(usize, usize)> = Vec::new();
+        let mut open = false;
+        for (i, l) in h.lines.iter().enumerate() {
+            match l.kind {
+                LineKind::Add | LineKind::Del => {
+                    if !open {
+                        r.push((i, i));
+                        open = true;
+                    }
+                    if let Some(last) = r.last_mut() {
+                        last.1 = i + 1;
+                    }
+                    o[i] = Some(r.len() - 1);
+                }
+                LineKind::NoNewline => {
+                    if open {
+                        o[i] = Some(r.len() - 1);
+                    }
+                }
+                LineKind::Context => open = false,
+            }
+        }
+        of.push(o);
+        ranges.push(r);
+    }
+    Blocks { of, ranges }
+}
+
+/// Changed lines (indices) of a block.
+fn block_lines(h: &crate::git::Hunk, (s, e): (usize, usize)) -> HashSet<usize> {
+    (s..e).filter(|&i| matches!(h.lines[i].kind, LineKind::Add | LineKind::Del)).collect()
+}
+
+fn is_changed(f: &FileDiff, h: usize, l: usize) -> bool {
+    matches!(f.hunks[h].lines[l].kind, LineKind::Add | LineKind::Del)
+}
+
+/// Small button drawn right-to-left from `x` inside `row`; returns true when clicked.
+fn row_button(ui: &mut Ui, x: &mut f32, row: Rect, label: &str, tip: &str, primary: bool, pal: &Palette) -> bool {
+    let w = 20.0 + ui.fonts_mut(|f| f.layout_no_wrap(label.to_string(), FontId::proportional(11.0), Color32::WHITE).size().x);
+    let r = Rect::from_min_max(Pos2::new(*x - w, row.top() + 1.0), Pos2::new(*x, row.bottom() - 1.0));
+    *x -= w + 5.0;
+    let text = RichText::new(label).size(11.0);
+    let b = if primary { egui::Button::new(text.color(Color32::WHITE)).fill(pal.accent) } else { egui::Button::new(text).fill(pal.panel) };
+    ui.put(r, b.small().wrap_mode(egui::TextWrapMode::Extend)).on_hover_text(tip).clicked()
+}
+
 fn hunk_header(ui: &mut Ui, rect: Rect, d: &DiffState, h: usize, pal: &Palette, can_lines: bool, act: &mut Option<Act>) {
     let f = d.file.as_ref().unwrap();
     let hunk = &f.hunks[h];
     ui.painter().rect_filled(rect, CornerRadius::ZERO, pal.hunk_bg);
     ui.painter().text(rect.left_center() + Vec2::new(8.0, 0.0), egui::Align2::LEFT_CENTER, &hunk.header, FontId::monospace(11.5), pal.text_weak);
     if can_lines && d.mode == DiffMode::Hunk {
-        let mut x = rect.right() - 8.0;
-        let mut button = |label: &str, a: Act, ui: &mut Ui| {
-            let w = 28.0 + ui.fonts_mut(|f| f.layout_no_wrap(label.to_string(), FontId::proportional(11.0), Color32::WHITE).size().x);
-            let r = Rect::from_min_max(Pos2::new(x - w, rect.top() + 1.0), Pos2::new(x, rect.bottom() - 1.0));
-            x -= w + 6.0;
-            if ui.put(r, egui::Button::new(RichText::new(label).size(11.0)).small().wrap_mode(egui::TextWrapMode::Extend)).clicked() {
-                *act = Some(a);
-            }
-        };
+        let mut x = rect.right().min(ui.clip_rect().right()) - 8.0;
         if d.staged {
-            button("Unstage Hunk", Act::Hunk(h, PatchMode::Unstage), ui);
+            if row_button(ui, &mut x, rect, "Unstage Hunk", "Remove this hunk from the index", true, pal) {
+                *act = Some(Act::Hunk(h, PatchMode::Unstage));
+            }
         } else {
-            button("Stage Hunk", Act::Hunk(h, PatchMode::Stage), ui);
-            button("Discard Hunk", Act::Hunk(h, PatchMode::Discard), ui);
+            if row_button(ui, &mut x, rect, "Stage Hunk", "Add this hunk to the index", true, pal) {
+                *act = Some(Act::Hunk(h, PatchMode::Stage));
+            }
+            if row_button(ui, &mut x, rect, "Discard Hunk", "Throw away this hunk in the working directory", false, pal) {
+                *act = Some(Act::Hunk(h, PatchMode::Discard));
+            }
         }
     }
 }
 
-fn gutter_click(d: &mut DiffState, h: usize, l: usize, shift: bool) {
+/// "Stage block" / "Discard block" (or "Unstage block") at the right of the first visible row of a block.
+#[allow(clippy::too_many_arguments)]
+fn block_toolbar(ui: &mut Ui, row: Rect, staged: bool, h: usize, b: usize, n: usize, pal: &Palette, act: &mut Option<Act>) {
+    let mut x = row.right().min(ui.clip_rect().right()) - 8.0;
+    let lines = format!("{n} line{}", if n == 1 { "" } else { "s" });
+    if staged {
+        if row_button(ui, &mut x, row, "Unstage block", &format!("Remove these {lines} from the index"), true, pal) {
+            *act = Some(Act::Block(h, b, PatchMode::Unstage));
+        }
+    } else {
+        if row_button(ui, &mut x, row, "Stage block", &format!("Add these {lines} to the index"), true, pal) {
+            *act = Some(Act::Block(h, b, PatchMode::Stage));
+        }
+        if row_button(ui, &mut x, row, "Discard block", &format!("Throw away these {lines} in the working directory"), false, pal) {
+            *act = Some(Act::Block(h, b, PatchMode::Discard));
+        }
+    }
+}
+
+/// Buttons of a hovered changed line, right-aligned at `right`: "+" stages the line and the bin
+/// discards it (unstaged diff), "−" unstages it (staged diff).
+#[allow(clippy::too_many_arguments)]
+fn line_buttons(ui: &mut Ui, right: f32, row: Rect, h: usize, l: usize, staged: bool, pal: &Palette, act: &mut Option<Act>) {
+    let mut button = |r: Rect, key: &str, ic: &str, tip: &str, fill: Color32, a: Act| {
+        let resp = ui.interact(r, ui.scope_id().with((key, h, l)), Sense::click());
+        let fill = if resp.hovered() { fill } else { fill.gamma_multiply(0.8) };
+        ui.painter().rect_filled(r, CornerRadius::same(3), fill);
+        ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, ic, FontId::proportional(12.5), Color32::WHITE);
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if resp.on_hover_text(tip).clicked() {
+            *act = Some(a);
+        }
+    };
+    let at = |x: f32| Rect::from_min_max(Pos2::new(x - 17.0, row.top() + 1.0), Pos2::new(x, row.bottom() - 1.0));
+    if staged {
+        button(at(right), "unstage_line", icon::MINUS, "Unstage this line", pal.accent, Act::Line(h, l, PatchMode::Unstage));
+    } else {
+        button(at(right), "stage_line", icon::PLUS, "Stage this line", pal.accent, Act::Line(h, l, PatchMode::Stage));
+        button(at(right - 20.0), "discard_line", icon::TRASH, "Discard this line", pal.error, Act::Line(h, l, PatchMode::Discard));
+    }
+}
+
+/// Accent bar on the left of the rows of the hovered block.
+fn block_bar(ui: &Ui, row: Rect, pal: &Palette) {
+    ui.painter().rect_filled(Rect::from_min_size(row.min, Vec2::new(3.0, row.height())), CornerRadius::ZERO, pal.accent);
+}
+
+/// Right-click menu of a diff line.
+#[allow(clippy::too_many_arguments)]
+fn line_menu(ui: &mut Ui, f: &FileDiff, bl: &Blocks, h: usize, l: usize, staged: bool, n_sel: usize, hunk_mode: bool, act: &mut Option<Act>) {
+    let changed = is_changed(f, h, l);
+    let block = bl.of[h][l].filter(|_| changed);
+    let modes: &[(PatchMode, &str)] = if staged { &[(PatchMode::Unstage, "Unstage")] } else { &[(PatchMode::Stage, "Stage"), (PatchMode::Discard, "Discard")] };
+    let mut any = false;
+    for (i, (mode, verb)) in modes.iter().enumerate() {
+        if i > 0 && any {
+            ui.separator();
+        }
+        let mut item = |ui: &mut Ui, label: String, a: Act| {
+            any = true;
+            if ui.button(label).clicked() {
+                *act = Some(a);
+                ui.close();
+            }
+        };
+        if changed {
+            item(ui, format!("{verb} line"), Act::Line(h, l, *mode));
+        }
+        if let Some(b) = block {
+            let n = block_lines(&f.hunks[h], bl.ranges[h][b]).len();
+            item(ui, format!("{verb} block ({n} line{})", if n == 1 { "" } else { "s" }), Act::Block(h, b, *mode));
+        }
+        if hunk_mode {
+            item(ui, format!("{verb} hunk"), Act::Hunk(h, *mode));
+        }
+        if n_sel > 0 {
+            item(ui, format!("{verb} {n_sel} selected line{}", if n_sel == 1 { "" } else { "s" }), Act::Lines(*mode));
+        }
+    }
+    if any {
+        ui.separator();
+    }
+    if ui.button("Copy line").clicked() {
+        ui.ctx().copy_text(f.hunks[h].lines[l].content.trim_end_matches('\r').to_string());
+        ui.close();
+    }
+}
+
+/// Adds the changed lines between `a` and `b` (same hunk) to the selection; `only` keeps one
+/// kind of line (split view: the side the selection started on).
+fn select_range(d: &mut DiffState, h: usize, a: usize, b: usize, only: Option<LineKind>) {
     let f = d.file.as_ref().unwrap();
-    if !matches!(f.hunks[h].lines[l].kind, LineKind::Add | LineKind::Del) {
+    let (a, b) = if a <= b { (a, b) } else { (b, a) };
+    for i in a..=b.min(f.hunks[h].lines.len().saturating_sub(1)) {
+        let k = f.hunks[h].lines[i].kind;
+        if matches!(k, LineKind::Add | LineKind::Del) && only.is_none_or(|o| o == k) {
+            d.selected.insert((h, i));
+        }
+    }
+}
+
+fn gutter_click(d: &mut DiffState, h: usize, l: usize, shift: bool, only: Option<LineKind>) {
+    let f = d.file.as_ref().unwrap();
+    if !is_changed(f, h, l) {
         return;
     }
     if shift {
         if let Some((ah, al)) = d.anchor {
             if ah == h {
-                let (a, b) = if al < l { (al, l) } else { (l, al) };
-                for i in a..=b {
-                    if matches!(f.hunks[h].lines[i].kind, LineKind::Add | LineKind::Del) {
-                        d.selected.insert((h, i));
-                    }
-                }
+                select_range(d, h, al, l, only);
                 return;
             }
         }
@@ -583,7 +794,30 @@ fn gutter_click(d: &mut DiffState, h: usize, l: usize, shift: bool) {
     d.anchor = Some((h, l));
 }
 
+/// Starts / extends / ends a drag selection over the line numbers.
+fn drag_selection(ui: &Ui, d: &mut DiffState, start: Option<(usize, usize)>, over: Option<(usize, usize)>, only: impl Fn(&DiffState, usize, usize) -> Option<LineKind>) {
+    if let Some((h, l)) = start {
+        d.drag_select = true;
+        d.anchor = Some((h, l));
+        d.selected.insert((h, l));
+    }
+    if !d.drag_select {
+        return;
+    }
+    if !ui.input(|i| i.pointer.primary_down()) {
+        d.drag_select = false;
+        return;
+    }
+    if let (Some((ah, al)), Some((h, l))) = (d.anchor, over) {
+        if h == ah {
+            let k = only(d, ah, al);
+            select_range(d, h, al, l, k);
+        }
+    }
+}
+
 fn unified_view(ui: &mut Ui, d: &mut DiffState, pal: &Palette, tab_size: usize, can_lines: bool, act: &mut Option<Act>) {
+    let interactive = can_lines && !d.applying;
     let f: &FileDiff = d.file.as_ref().unwrap();
     let mut rows: Vec<URow> = Vec::with_capacity(f.hunks.iter().map(|h| h.lines.len() + 1).sum());
     for (hi, h) in f.hunks.iter().enumerate() {
@@ -596,18 +830,28 @@ fn unified_view(ui: &mut Ui, d: &mut DiffState, pal: &Palette, tab_size: usize, 
     }
     let shift = ui.input(|i| i.modifiers.shift);
     let mut click: Option<(usize, usize)> = None;
+    let mut drag_start: Option<(usize, usize)> = None;
+    let mut hovered: Option<(usize, Rect)> = None;
     let pairs_cache: Vec<Vec<Option<usize>>> = f.hunks.iter().map(pairs).collect();
+    let bl = blocks(f);
     let lang = crate::syntax::lang_for(&d.path);
     let cw = ui.fonts_mut(|fo| fo.glyph_width(&FontId::monospace(12.5), 'M'));
     let content_w = 104.0 + max_columns(f, tab_size) as f32 * cw + 40.0;
+    let sense = if interactive { Sense::click_and_drag() } else { Sense::click() };
+    let (staged, dragging, n_sel, hunk_mode) = (d.staged, d.drag_select, d.selected.len(), d.mode == DiffMode::Hunk);
     ui.spacing_mut().item_spacing.y = 0.0;
     egui::ScrollArea::both().id_salt("diff_scroll").auto_shrink([false, false]).show_rows(ui, LINE_H, rows.len(), |ui, range| {
         ui.spacing_mut().item_spacing.y = 0.0;
+        let mut visible: Vec<(usize, Rect)> = Vec::with_capacity(range.len());
         for i in range {
             let w = ui.available_width().max(content_w);
-            let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, LINE_H), Sense::click());
+            let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, LINE_H), sense);
+            visible.push((i, rect));
+            if ui.rect_contains_pointer(rect) {
+                hovered = Some((i, rect));
+            }
             match rows[i] {
-                URow::Header(h) => hunk_header(ui, rect, d, h, pal, can_lines, act),
+                URow::Header(h) => hunk_header(ui, rect, d, h, pal, interactive, act),
                 URow::Line(h, l) => {
                     let line = &f.hunks[h].lines[l];
                     let selected = d.selected.contains(&(h, l));
@@ -644,27 +888,53 @@ fn unified_view(ui: &mut Ui, d: &mut DiffState, pal: &Palette, tab_size: usize, 
                     if let Some(e) = eol {
                         eol_pill(ui.painter(), end, e, strong, pal);
                     }
-                    if can_lines && resp.clicked() {
-                        if let Some(p) = resp.interact_pointer_pos() {
-                            if p.x < rect.left() + 100.0 {
+                    if interactive {
+                        let in_gutter = |p: Pos2| p.x < rect.left() + 100.0;
+                        if is_changed(f, h, l) {
+                            if resp.clicked() && resp.interact_pointer_pos().is_some_and(in_gutter) {
                                 click = Some((h, l));
                             }
-                        }
-                    }
-                    if can_lines && resp.hovered() && matches!(line.kind, LineKind::Add | LineKind::Del) {
-                        if let Some(p) = resp.hover_pos() {
-                            if p.x < rect.left() + 100.0 {
+                            if resp.drag_started() && ui.input(|i| i.pointer.press_origin()).is_some_and(in_gutter) {
+                                drag_start = Some((h, l));
+                            }
+                            if resp.hovered() && resp.hover_pos().is_some_and(in_gutter) {
                                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                             }
                         }
+                        resp.context_menu(|ui| line_menu(ui, f, &bl, h, l, staged, n_sel, hunk_mode, act));
                     }
                 }
             }
         }
+        // hovered line: its block, the "stage line" button and the block buttons
+        let Some((hi, hrect)) = hovered.filter(|_| interactive && !dragging) else { return };
+        let URow::Line(h, l) = rows[hi] else { return };
+        let Some(b) = bl.of[h][l] else { return };
+        let mut first: Option<Rect> = None;
+        for (j, r) in &visible {
+            if let URow::Line(h2, l2) = rows[*j] {
+                if h2 == h && bl.of[h2][l2] == Some(b) {
+                    block_bar(ui, *r, pal);
+                    first.get_or_insert(*r);
+                }
+            }
+        }
+        if is_changed(f, h, l) {
+            line_buttons(ui, hrect.left() + 102.0, hrect, h, l, staged, pal, act);
+        }
+        // in Hunk mode a hunk with a single block already has its buttons in the header
+        if let Some(r) = first.filter(|_| !(hunk_mode && bl.ranges[h].len() == 1)) {
+            block_toolbar(ui, r, staged, h, b, block_lines(&f.hunks[h], bl.ranges[h][b]).len(), pal, act);
+        }
     });
     if let Some((h, l)) = click {
-        gutter_click(d, h, l, shift);
+        gutter_click(d, h, l, shift, None);
     }
+    let over = hovered.and_then(|(i, _)| match rows[i] {
+        URow::Line(h, l) => Some((h, l)),
+        URow::Header(_) => None,
+    });
+    drag_selection(ui, d, drag_start, over, |_, _, _| None);
 }
 
 fn split_view(ui: &mut Ui, d: &mut DiffState, pal: &Palette, tab_size: usize, can_lines: bool, linked: bool, act: &mut Option<Act>) {
@@ -704,8 +974,16 @@ fn split_view(ui: &mut Ui, d: &mut DiffState, pal: &Palette, tab_size: usize, ca
             }
         }
     }
+    let interactive = can_lines && !d.applying;
     let shift = ui.input(|i| i.modifiers.shift);
     let mut click: Option<(usize, usize)> = None;
+    let mut drag_start: Option<(usize, usize)> = None;
+    // hovered row, its rect and the side under the pointer
+    let mut hovered: Option<(usize, Rect, usize)> = None;
+    let bl = blocks(f);
+    let (staged, dragging, n_sel) = (d.staged, d.drag_select, d.selected.len());
+    let sense = if interactive { Sense::click_and_drag() } else { Sense::click() };
+    let menu_side_id = ui.scope_id().with("split_menu_side");
     let lang = crate::syntax::lang_for(&d.path);
     let cw = ui.fonts_mut(|fo| fo.glyph_width(&FontId::monospace(12.5), 'M'));
     let cols = side_columns(f, tab_size);
@@ -749,8 +1027,15 @@ fn split_view(ui: &mut Ui, d: &mut DiffState, pal: &Palette, tab_size: usize, ca
         half_used = half;
         let off = offsets(half, split_x);
         let w = half * 2.0;
+        let pointer = ui.input(|i| i.pointer.hover_pos());
+        let side_at = |rect: Rect, p: Pos2| usize::from(p.x >= rect.left() + half);
+        let mut visible: Vec<(usize, Rect)> = Vec::with_capacity(range.len());
         for i in range {
-            let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, LINE_H), Sense::click());
+            let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, LINE_H), sense);
+            visible.push((i, rect));
+            if ui.rect_contains_pointer(rect) {
+                hovered = pointer.map(|p| (i, rect, side_at(rect, p)));
+            }
             match rows[i] {
                 SRow::Header(h) => hunk_header(ui, rect, d, h, pal, false, act),
                 SRow::Pair(a, b) => {
@@ -802,17 +1087,60 @@ fn split_view(ui: &mut Ui, d: &mut DiffState, pal: &Palette, tab_size: usize, ca
                         if off[side] > 0.0 {
                             p.line_segment([Pos2::new(r.left() + NUM_W, r.top()), Pos2::new(r.left() + NUM_W, r.bottom())], egui::Stroke::new(1.0, pal.border));
                         }
-                        if can_lines && resp.clicked() {
-                            if let Some(pp) = resp.interact_pointer_pos() {
-                                if r.contains(pp) && pp.x < r.left() + NUM_W && line.kind != LineKind::Context {
-                                    click = Some((h, l));
-                                }
+                        if interactive && is_changed(f, h, l) {
+                            let in_gutter = |pp: Pos2| r.contains(pp) && pp.x < r.left() + NUM_W;
+                            if resp.clicked() && resp.interact_pointer_pos().is_some_and(in_gutter) {
+                                click = Some((h, l));
+                            }
+                            if resp.drag_started() && ui.input(|i| i.pointer.press_origin()).is_some_and(in_gutter) {
+                                drag_start = Some((h, l));
+                            }
+                            if resp.hovered() && resp.hover_pos().is_some_and(in_gutter) {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                             }
                         }
+                    }
+                    if interactive {
+                        if resp.secondary_clicked() {
+                            if let Some(p) = resp.interact_pointer_pos() {
+                                ui.data_mut(|m| m.insert_temp(menu_side_id, side_at(rect, p)));
+                            }
+                        }
+                        resp.context_menu(|ui| {
+                            let side = ui.data(|m| m.get_temp::<usize>(menu_side_id)).unwrap_or(0);
+                            // the line on the clicked side, or the other one for an empty cell
+                            let item = if side == 0 { a.or(b) } else { b.or(a) };
+                            if let Some((h, l)) = item {
+                                line_menu(ui, f, &bl, h, l, staged, n_sel, false, act);
+                            }
+                        });
                     }
                     ui.painter().line_segment([Pos2::new(rect.left() + half - 1.0, rect.top()), Pos2::new(rect.left() + half - 1.0, rect.bottom())], egui::Stroke::new(1.0, pal.border));
                 }
             }
+        }
+        // hovered line: its block, the "stage line" button and the block buttons
+        let Some((hi, hrect, side)) = hovered.filter(|_| interactive && !dragging) else { return };
+        let SRow::Pair(a, b) = rows[hi] else { return };
+        let item = if side == 0 { a } else { b };
+        let line = item.filter(|&(h, l)| is_changed(f, h, l));
+        let other = if side == 0 { b } else { a };
+        let Some((h, blk)) = line.or_else(|| other.filter(|&(h, l)| is_changed(f, h, l))).and_then(|(h, l)| bl.of[h][l].map(|x| (h, x))) else { return };
+        let in_block = |x: Option<(usize, usize)>| x.is_some_and(|(h2, l2)| h2 == h && bl.of[h2][l2] == Some(blk));
+        let mut first: Option<Rect> = None;
+        for (j, r) in &visible {
+            if let SRow::Pair(a2, b2) = rows[*j] {
+                if in_block(a2) || in_block(b2) {
+                    block_bar(ui, *r, pal);
+                    first.get_or_insert(*r);
+                }
+            }
+        }
+        if let Some((h, l)) = line {
+            line_buttons(ui, hrect.left() + side as f32 * half + NUM_W - 3.0, hrect, h, l, staged, pal, act);
+        }
+        if let Some(r) = first {
+            block_toolbar(ui, r, staged, h, blk, block_lines(&f.hunks[h], bl.ranges[h][blk]).len(), pal, act);
         }
     });
 
@@ -867,9 +1195,24 @@ fn split_view(ui: &mut Ui, d: &mut DiffState, pal: &Palette, tab_size: usize, ca
             painter.rect_filled(thumb, CornerRadius::same(4), c);
         }
     }
+    // a selection stays on the side (deleted / added lines) it started on
+    let kind_of = |d: &DiffState, h: usize, l: usize| d.file.as_ref().map(|f| f.hunks[h].lines[l].kind);
     if let Some((h, l)) = click {
-        gutter_click(d, h, l, shift);
+        let k = kind_of(d, h, l);
+        gutter_click(d, h, l, shift, k);
     }
+    let anchor = drag_start.or(d.anchor);
+    let over = hovered.zip(anchor).and_then(|((i, _, _), (ah, al))| match rows[i] {
+        SRow::Pair(a, b) => {
+            if kind_of(d, ah, al) == Some(LineKind::Del) {
+                a
+            } else {
+                b
+            }
+        }
+        SRow::Header(_) => None,
+    });
+    drag_selection(ui, d, drag_start, over, kind_of);
 }
 
 /// Scroll one side of the split view to `x`; when linked, the other side follows.

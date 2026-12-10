@@ -98,7 +98,11 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
             Some((_, b)) if b > 0 => format!("Pull ↓{b}"),
             _ => "Pull".into(),
         };
-        if tool_button(ui, icon::PULL, &pull_label, has_remote, &pal)
+        // a ring replaces the icon while a pull / fetch (or push) runs
+        let running = |pred: &dyn Fn(&str) -> bool| tab.busy.iter().find(|b| pred(&b.label)).map(|b| widgets::progress_fraction(&b.progress));
+        let pulling = running(&|l| l == "Pull" || l.starts_with("Fetch") || l == "Auto-fetch");
+        let pushing = running(&|l| l == "Push" || l == "Force push" || l.starts_with("Push tag") || l.ends_with("& push"));
+        if widgets::tool_button_progress(ui, icon::PULL, &pull_label, has_remote, pulling, &pal)
             .on_hover_text(format!("{} (Ctrl+Shift+L)", pull_mode_label(tab.pull_mode)))
             .clicked()
         {
@@ -123,7 +127,7 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
             Some((a, _)) if a > 0 => format!("Push ↑{a}"),
             _ => "Push".into(),
         };
-        if tool_button(ui, icon::PUSH, &push_label, has_remote && tab.head_branch().is_some(), &pal)
+        if widgets::tool_button_progress(ui, icon::PUSH, &push_label, has_remote && tab.head_branch().is_some(), pushing, &pal)
             .on_hover_text("Push the current branch (Ctrl+Shift+K)")
             .clicked()
         {

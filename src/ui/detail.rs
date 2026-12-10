@@ -803,29 +803,56 @@ fn commit_box(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
                 .desired_rows(4)
                 .desired_width(ui.available_width()),
         );
-        let cmd_enter = ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter));
+        let (cmd_enter, shift) = ui.input(|i| (i.modifiers.command && i.key_pressed(egui::Key::Enter), i.modifiers.shift));
         let n = tab.status.staged.len();
         let state_active = tab.info.as_ref().map(|i| i.state != crate::git::RepoOpState::Clean).unwrap_or(false);
         let can = (!tab.commit_summary.trim().is_empty()) && (n > 0 || tab.amend || state_active) && tab.status.conflicted.is_empty();
+
+        // push after commit
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            let push_on = cx.settings.push_after_commit;
+            let mut on = push_on;
+            let tip = "Push the branch as soon as the commit is done (Ctrl+Shift+Enter commits and pushes once, whatever this switch)";
+            if widgets::toggle_switch(ui, &mut on, "Push after commit", &pal).on_hover_text(tip).changed() {
+                cx.settings.push_after_commit = on;
+            }
+            if on {
+                let info = tab.info.as_ref();
+                let (text, color) = match info.and_then(|i| i.head_branch_info().filter(|_| !i.detached)) {
+                    Some(b) => match &b.upstream {
+                        Some(u) => (format!("→ {u}"), pal.text_weak),
+                        None if info.is_some_and(|i| i.remotes.is_empty()) => ("no remote configured".to_string(), pal.warn),
+                        None => ("→ choose a remote branch".to_string(), pal.text_weak),
+                    },
+                    None => ("detached HEAD: nothing to push".to_string(), pal.warn),
+                };
+                ui.add(egui::Label::new(RichText::new(text).color(color).size(11.5)).truncate());
+            }
+        });
+        let push = cx.settings.push_after_commit;
         let label = if tab.amend {
-            "Amend previous commit".to_string()
+            if push { "Amend previous commit & push".to_string() } else { "Amend previous commit".to_string() }
         } else if n == 0 {
             "Stage files to commit".to_string()
         } else {
-            format!("Commit changes to {n} file{}", if n == 1 { "" } else { "s" })
+            let files = format!("{n} file{}", if n == 1 { "" } else { "s" });
+            if push { format!("Commit {files} & push") } else { format!("Commit changes to {files}") }
         };
         ui.add_space(4.0);
-        let btn = egui::Button::new(RichText::new(label).strong().color(if can { egui::Color32::WHITE } else { pal.text_weak }))
+        let icon_label = if push && (n > 0 || tab.amend) { format!("{} {label}", widgets::icon::PUSH) } else { label };
+        let btn = egui::Button::new(RichText::new(icon_label).strong().color(if can { egui::Color32::WHITE } else { pal.text_weak }))
             .fill(if can { pal.accent } else { pal.panel_alt })
             .min_size(Vec2::new(ui.available_width(), 30.0));
-        if (ui.add_enabled(can, btn).on_hover_text("Ctrl+Enter").clicked() || (cmd_enter && can)) && !tab.is_busy() {
-            tab.commit(cx.jobs, cx.settings);
+        let keys = if push { "Ctrl+Enter" } else { "Ctrl+Enter · Ctrl+Shift+Enter: commit and push" };
+        if (ui.add_enabled(can, btn).on_hover_text(keys).clicked() || (cmd_enter && can)) && !tab.is_busy() {
+            tab.commit(cx.jobs, cx.settings, push || (cmd_enter && shift), false);
         }
         if n == 0 && !tab.status.unstaged.is_empty() && !tab.amend {
             ui.add_space(2.0);
-            if ui.add(egui::Button::new("Stage all & commit").min_size(Vec2::new(ui.available_width(), 22.0))).clicked() && !tab.commit_summary.trim().is_empty() {
-                tab.stage_all(cx.jobs);
-                tab.commit(cx.jobs, cx.settings);
+            let label = if push { "Stage all, commit & push" } else { "Stage all & commit" };
+            if ui.add(egui::Button::new(label).min_size(Vec2::new(ui.available_width(), 22.0))).clicked() && !tab.commit_summary.trim().is_empty() {
+                tab.commit(cx.jobs, cx.settings, push, true);
             }
         }
         if cx.settings.identity_for(&tab.path).is_none() && tab.info.as_ref().map(|i| !i.has_identity).unwrap_or(false) {

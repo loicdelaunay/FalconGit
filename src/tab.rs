@@ -7,7 +7,7 @@ use crate::git::{
     graph::GraphOptions,
     ops::{MergeOutcome, ResetMode},
     remote::PullMode,
-    BlameLine, ChangeKind, CommitDetails, FileChange, FileDiff, Graph, HistoryEntry, Hunk, RepoInfo, WorkStatus,
+    BlameLine, ChangeKind, CommitDetails, FileChange, FileDiff, Graph, HistoryEntry, RepoInfo, WorkStatus,
 };
 use crate::jobs::{next_id, Apply, JobCtx, Jobs};
 use crate::settings::{DiffMode, Settings};
@@ -41,6 +41,10 @@ pub struct DiffState {
     pub staged: bool,
     /// split view: horizontal scroll offset of the old (0) and new (1) side
     pub split_x: [f32; 2],
+    /// lines are being staged / discarded: the shown diff is about to change
+    pub applying: bool,
+    /// line selection by dragging over the line numbers
+    pub drag_select: bool,
 }
 
 pub struct BlameState {
@@ -205,6 +209,9 @@ impl Done {
 pub enum FollowUp {
     /// push was rejected: offer to force push
     OfferForcePush { remote: String, local: String, remote_branch: String },
+    /// commit done with "push after commit": push `branch` (None: detached HEAD) to its
+    /// upstream (remote, remote branch), or ask for one
+    PushAfterCommit { branch: Option<String>, upstream: Option<(String, String)> },
 }
 
 pub struct SidebarState {
@@ -600,6 +607,8 @@ impl RepoTab {
             anchor: None,
             staged,
             split_x: [0.0; 2],
+            applying: false,
+            drag_select: false,
         }));
         self.load_diff(settings, jobs);
     }
@@ -624,6 +633,7 @@ impl RepoTab {
                         if d.gen != gen {
                             return;
                         }
+                        d.applying = false;
                         match res {
                             Ok(f) => {
                                 d.file = Some(f);
@@ -726,19 +736,37 @@ impl RepoTab {
         });
     }
 
-    pub fn apply_lines(&mut self, jobs: &Jobs, path: String, hunk: Hunk, lines: Option<HashSet<usize>>, mode: PatchMode) {
+    /// Stages / unstages / discards parts of a file: each entry is a hunk with the selected
+    /// line indices (`None` = the whole hunk). Applied in one job, bottom-up, so that the
+    /// positions of the hunks above stay valid.
+    pub fn apply_lines(&mut self, jobs: &Jobs, path: String, parts: Vec<git::diff::PatchPart>, mode: PatchMode) {
+        if parts.is_empty() {
+            return;
+        }
+        if let CenterView::Diff(d) = &mut self.view {
+            if d.path == path {
+                d.applying = true;
+            }
+        }
+        let n: usize = parts.iter().map(|(h, sel)| sel.as_ref().map_or_else(|| h.lines.iter().filter(|l| matches!(l.kind, git::LineKind::Add | git::LineKind::Del)).count(), |s| s.len())).sum();
         let label = match mode {
             PatchMode::Stage => "Stage lines",
             PatchMode::Unstage => "Unstage lines",
             PatchMode::Discard => "Discard lines",
         };
         self.op(jobs, label, move |r, _| {
-            git::diff::apply_partial(r, &path, &hunk, lines.as_ref(), mode)?;
-            Ok(Done::silent())
+            let mut parts = parts;
+            parts.sort_by_key(|(h, _)| std::cmp::Reverse(if mode == PatchMode::Stage { h.old_start } else { h.new_start }));
+            for (hunk, sel) in &parts {
+                git::diff::apply_partial(r, &path, hunk, sel.as_ref(), mode)?;
+            }
+            Ok(if mode == PatchMode::Discard { Done::msg(format!("Discarded {n} line(s) in {path}")) } else { Done::silent() })
         });
     }
 
-    pub fn commit(&mut self, jobs: &Jobs, settings: &Settings) {
+    /// Commits the staged changes (`stage_all`: stages everything first, in the same job);
+    /// with `push`, the branch is pushed once the commit is done.
+    pub fn commit(&mut self, jobs: &Jobs, settings: &Settings, push: bool, stage_all: bool) {
         let mut msg = self.commit_summary.trim().to_string();
         if !self.commit_body.trim().is_empty() {
             msg.push_str("\n\n");
@@ -747,9 +775,17 @@ impl RepoTab {
         let amend = self.amend;
         let ident = identity_of(settings, &self.path);
         let sign = settings.sign_config();
-        let nothing_staged = self.status.staged.is_empty();
-        let label = if amend { "Amend commit" } else { "Commit" };
+        let nothing_staged = self.status.staged.is_empty() && !stage_all;
+        let label = match (amend, push) {
+            (true, false) => "Amend commit",
+            (true, true) => "Amend commit & push",
+            (false, false) => "Commit",
+            (false, true) => "Commit & push",
+        };
         self.op(jobs, label, move |r, _| {
+            if stage_all {
+                git::status::stage_all(r)?;
+            }
             if nothing_staged && !amend && r.state() == git2::RepositoryState::Clean {
                 return Err(anyhow!("No staged changes to commit"));
             }
@@ -761,6 +797,9 @@ impl RepoTab {
                 d.undo = Some(UndoAction::HeadMove { label: label.to_lowercase(), before: b, after: oid, hard: false });
             }
             d.select = Some(oid);
+            if push {
+                d.follow_up = Some(push_after_commit_target(r));
+            }
             Ok(d)
         });
         self.commit_summary.clear();
@@ -966,7 +1005,7 @@ impl RepoTab {
                     self.commit_summary = git::ops::read_merge_msg(&repo).unwrap_or_else(|| "Merge".into());
                 }
             }
-            self.commit(jobs, settings);
+            self.commit(jobs, settings, false, false);
         }
     }
 
@@ -1360,6 +1399,19 @@ fn oid_all_marker(oid: Oid) -> Oid {
 }
 
 /// A full commit id shortened to 7 characters; anything else unchanged.
+/// Branch checked out and its upstream (remote, branch on the remote), for "push after commit".
+fn push_after_commit_target(r: &Repository) -> FollowUp {
+    let branch = r.head().ok().filter(|h| h.is_branch()).and_then(|h| h.shorthand().ok().map(String::from));
+    let upstream = branch.as_ref().and_then(|b| {
+        let full = format!("refs/heads/{b}");
+        let remote = r.branch_upstream_remote(&full).ok()?.as_str().ok()?.to_string();
+        let merge = r.branch_upstream_merge(&full).ok()?.as_str().ok()?.to_string();
+        let rb = merge.strip_prefix("refs/heads/").unwrap_or(&merge).to_string();
+        Some((remote, rb))
+    });
+    FollowUp::PushAfterCommit { branch, upstream }
+}
+
 pub fn short_rev(rev: &str) -> String {
     if rev.len() == 40 && rev.chars().all(|c| c.is_ascii_hexdigit()) {
         rev[..7].to_string()

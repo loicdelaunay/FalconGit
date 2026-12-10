@@ -798,7 +798,7 @@ pub fn create_pr_dialog(tab: &mut RepoTab, settings: &Settings, source: &str, ta
         return Some(TabDialog::Confirm {
             title: "No integration".into(),
             text: "Connect a GitHub / GitLab / Bitbucket / Azure DevOps account in Preferences > Integrations to create pull requests.".into(),
-            action: super::dialogs::ConfirmAction::DiscardHunk(String::new(), crate::git::Hunk { header: String::new(), old_start: 0, old_lines: 0, new_start: 0, new_lines: 0, lines: vec![] }, Some(Default::default())),
+            action: super::dialogs::ConfirmAction::Nothing,
         });
     };
     let remote = tab.integ.remote.clone();

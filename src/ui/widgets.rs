@@ -170,6 +170,64 @@ pub fn change_badge(ui: &mut Ui, kind: ChangeKind, pal: &Palette) {
 
 /// GitKraken-like toolbar button: icon above a small label.
 pub fn tool_button(ui: &mut Ui, icon: &str, label: &str, enabled: bool, pal: &Palette) -> Response {
+    tool_button_progress(ui, icon, label, enabled, None, pal)
+}
+
+/// Fraction (0..1) of a progress text: its last percentage ("Receiving objects:  45% (9/20)"),
+/// or else its last "done/total" count ("Pushing: 2/3 objects").
+pub fn progress_fraction(text: &str) -> Option<f32> {
+    let num_before = |end: usize| -> Option<f32> {
+        let start = text[..end].rfind(|c: char| !c.is_ascii_digit()).map_or(0, |i| i + 1);
+        text[start..end].parse::<f32>().ok()
+    };
+    if let Some(i) = text.rfind('%') {
+        if let Some(p) = num_before(i) {
+            return Some((p / 100.0).clamp(0.0, 1.0));
+        }
+    }
+    let slash = text.rfind('/')?;
+    let done = num_before(slash)?;
+    let rest = &text[slash + 1..];
+    let total: f32 = rest[..rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len())].parse().ok()?;
+    (total > 0.0).then(|| (done / total).clamp(0.0, 1.0))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn progress_fraction() {
+        use super::progress_fraction as f;
+        assert_eq!(f("Receiving objects:  45% (9/20)"), Some(0.45));
+        assert_eq!(f("Pushing: 2/4 objects (0.0 KiB)"), Some(0.5));
+        assert_eq!(f("Resolving deltas"), None);
+        assert_eq!(f("a/b"), None);
+        assert_eq!(f(""), None);
+    }
+}
+
+/// Circular progress indicator: an arc of `fraction` of the circle, or a spinning arc when the
+/// progress is unknown. Keeps the UI repainting while it is shown.
+pub fn progress_ring(ui: &Ui, center: Pos2, radius: f32, fraction: Option<f32>, color: Color32, pal: &Palette) {
+    let painter = ui.painter();
+    let width = (radius * 0.28).clamp(1.5, 3.0);
+    painter.circle_stroke(center, radius, Stroke::new(width, pal.text_weak.gamma_multiply(0.25)));
+    let t = ui.input(|i| i.time) as f32;
+    let (start, sweep) = match fraction {
+        Some(f) => (-std::f32::consts::FRAC_PI_2, (f.max(0.02)) * std::f32::consts::TAU),
+        None => (t * 5.0, (1.3 + (t * 2.2).sin() * 0.9) * 1.0),
+    };
+    let n = ((sweep / std::f32::consts::TAU) * 48.0).ceil().max(3.0) as usize;
+    let pts: Vec<Pos2> = (0..=n).map(|k| {
+        let a = start + sweep * k as f32 / n as f32;
+        center + Vec2::new(a.cos(), a.sin()) * radius
+    }).collect();
+    painter.add(egui::Shape::line(pts, Stroke::new(width, color)));
+    ui.ctx().request_repaint();
+}
+
+/// Tool bar button; with `progress` (Some(fraction or None)), the icon is replaced by a
+/// circular progress indicator while the action runs.
+pub fn tool_button_progress(ui: &mut Ui, icon: &str, label: &str, enabled: bool, progress: Option<Option<f32>>, pal: &Palette) -> Response {
     let size = Vec2::new(56.0, 44.0);
     let (rect, resp) = ui.allocate_exact_size(size, if enabled { Sense::click() } else { Sense::hover() });
     let hovered = resp.hovered() && enabled;
@@ -177,7 +235,12 @@ pub fn tool_button(ui: &mut Ui, icon: &str, label: &str, enabled: bool, pal: &Pa
         ui.painter().rect_filled(rect, CornerRadius::same(5), pal.hover.gamma_multiply(2.0));
     }
     let color = if enabled { pal.text } else { pal.text_weak.gamma_multiply(0.6) };
-    ui.painter().text(rect.center_top() + Vec2::new(0.0, 14.0), Align2::CENTER_CENTER, icon, FontId::proportional(18.0), color);
+    match progress {
+        Some(f) => progress_ring(ui, rect.center_top() + Vec2::new(0.0, 14.0), 7.5, f, pal.accent, pal),
+        None => {
+            ui.painter().text(rect.center_top() + Vec2::new(0.0, 14.0), Align2::CENTER_CENTER, icon, FontId::proportional(18.0), color);
+        }
+    }
     ui.painter().text(rect.center_bottom() - Vec2::new(0.0, 9.0), Align2::CENTER_CENTER, label, FontId::proportional(11.0), color);
     if enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp }
 }
@@ -225,6 +288,28 @@ pub fn hover_icon_button(ui: &mut Ui, center: Pos2, id: egui::Id, ic: &str, tip:
     }
     ui.painter().text(r.center(), Align2::CENTER_CENTER, ic, FontId::proportional(16.0), if b.hovered() { pal.accent } else { pal.text });
     b.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// iOS-like switch followed by a label; the whole row is clickable. Returns the response of
+/// the row (`changed()` when the value flipped).
+pub fn toggle_switch(ui: &mut Ui, on: &mut bool, label: &str, pal: &Palette) -> Response {
+    let font = FontId::proportional(13.0);
+    let text_w = ui.fonts_mut(|f| f.layout_no_wrap(label.to_string(), font.clone(), pal.text).size().x);
+    let (w, h) = (30.0, 16.0);
+    let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(w + 8.0 + text_w, 20.0), Sense::click());
+    if resp.clicked() {
+        *on = !*on;
+        resp.mark_changed();
+    }
+    let t = ui.ctx().animate_bool_responsive(resp.id, *on);
+    let track = Rect::from_min_size(Pos2::new(rect.left(), rect.center().y - h / 2.0), Vec2::new(w, h));
+    let off_fill = if resp.hovered() { pal.text_weak.gamma_multiply(0.55) } else { pal.text_weak.gamma_multiply(0.4) };
+    let fill = off_fill.lerp_to_gamma(pal.accent, t);
+    ui.painter().rect_filled(track, CornerRadius::same(8), fill);
+    let x = egui::lerp(track.left() + h / 2.0..=track.right() - h / 2.0, t);
+    ui.painter().circle_filled(Pos2::new(x, track.center().y), h / 2.0 - 2.0, Color32::WHITE);
+    ui.painter().text(Pos2::new(track.right() + 8.0, rect.center().y), Align2::LEFT_CENTER, label, font, pal.text);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// Segmented control (e.g. Path | Tree). Returns true when the value changed.

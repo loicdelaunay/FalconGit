@@ -392,6 +392,8 @@ pub struct Settings {
     pub ignore_whitespace: bool,
     /// split diff: scrolling one side horizontally scrolls the other one too
     pub split_scroll_linked: bool,
+    /// push the branch right after a commit (toggle in the commit panel)
+    pub push_after_commit: bool,
     pub render: RenderSettings,
     pub view_all_files: bool,
     pub detail_open: bool,
@@ -464,6 +466,7 @@ impl Default for Settings {
             file_tree_view: true,
             ignore_whitespace: false,
             split_scroll_linked: true,
+            push_after_commit: false,
             render: RenderSettings::default(),
             view_all_files: false,
             detail_open: true,
