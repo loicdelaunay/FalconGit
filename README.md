@@ -14,7 +14,7 @@ pas de runtime, pas de DLL à côté.
 ## Fonctionnalités
 
 ### Dépôts
-- Onglets multiples (un dépôt par onglet), restaurés au démarrage, dépôts récents
+- Onglets multiples (un dépôt par onglet), réorganisables par glisser-déposer (ou Ctrl+Maj+Page préc. / Page suiv.), restaurés au démarrage dans le même ordre, dépôts récents
 - Ouvrir / **Cloner** (HTTPS ou SSH, sous-modules récursifs, navigateur des dépôts de vos comptes
   GitHub / GitLab / Bitbucket / Azure DevOps) / **Initialiser** (branche par défaut, gabarits `.gitignore`,
   licences MIT / Apache-2.0 / GPL-3.0 / BSD-3 / ISC / Unlicense, README)
@@ -227,6 +227,7 @@ outils externes (éditeur, diff, merge, terminal), journal d'activité, notifica
 |---|---|
 | Ctrl+P | Palette de commandes |
 | Ctrl+T / Ctrl+W / Ctrl+Tab | Nouvel onglet / fermer / onglet suivant |
+| Ctrl+Maj+Page préc. / Page suiv. | Déplacer l'onglet actif à gauche / à droite |
 | Ctrl+O | Ouvrir un dépôt |
 | Ctrl+F | Rechercher des commits |
 | Ctrl+Shift+F / L / K | Fetch / Pull / Push |

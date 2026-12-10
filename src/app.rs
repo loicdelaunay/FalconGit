@@ -24,6 +24,15 @@ impl Tab {
             Tab::Repo(r) => r.name.clone(),
         }
     }
+
+    /// Identity of the tab that survives reordering (used for ids and animations of the tab strip).
+    pub fn key(&self) -> u64 {
+        match self {
+            Tab::Repo(r) => r.id,
+            // welcome pages have no id: their heap address is stable while they live
+            Tab::Welcome(w) => (&**w as *const ui::welcome::WelcomeState as usize as u64) | (1 << 63),
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -418,7 +427,27 @@ impl FalconApp {
             })
             .collect();
         self.settings.open_tabs = tabs;
-        self.settings.active_tab = self.active;
+        // index among the saved (repository) tabs, which are the only ones restored
+        let before = self.active.min(self.tabs.len());
+        self.settings.active_tab = self.tabs[..before].iter().filter(|t| matches!(t, Tab::Repo(_))).count();
+    }
+
+    /// Moves the tab at `from` to position `to`, keeping the same tab active.
+    pub fn move_tab(&mut self, from: usize, to: usize) {
+        if from >= self.tabs.len() || to >= self.tabs.len() || from == to {
+            return;
+        }
+        let t = self.tabs.remove(from);
+        self.tabs.insert(to, t);
+        self.active = if self.active == from {
+            to
+        } else if from < self.active && self.active <= to {
+            self.active - 1
+        } else if to <= self.active && self.active < from {
+            self.active + 1
+        } else {
+            self.active
+        };
     }
 
     /// Re-applies fonts / text / anti-aliasing options after they changed in the preferences.
@@ -470,6 +499,13 @@ impl FalconApp {
         }
         if pressed(sc(Modifiers::CTRL | Modifiers::SHIFT, Key::Tab)) && !self.tabs.is_empty() {
             self.active = (self.active + self.tabs.len() - 1) % self.tabs.len();
+        }
+        // move the current tab left / right
+        if pressed(sc(cmd | Modifiers::SHIFT, Key::PageUp)) && self.active > 0 {
+            self.move_tab(self.active, self.active - 1);
+        }
+        if pressed(sc(cmd | Modifiers::SHIFT, Key::PageDown)) && self.active + 1 < self.tabs.len() {
+            self.move_tab(self.active, self.active + 1);
         }
         if pressed(sc(cmd, Key::Comma)) {
             self.actions.push(Action::ShowPrefs);

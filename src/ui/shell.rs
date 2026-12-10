@@ -103,55 +103,88 @@ fn tab_strip(app: &mut FalconApp, ui: &mut Ui, pal: &Palette) {
                 ui.add_space(6.0);
                 let mut select = None;
                 let mut close = None;
-                let n = app.tabs.len().max(1) as f32;
+                let mut moved = None;
+                let count = app.tabs.len();
+                let n = count.max(1) as f32;
                 // room for the buttons on the right (and the update button when shown)
                 let reserve = 360.0 + super::update_ui::tab_strip_button_width(app);
                 let w = ((ui.available_width() - reserve) / n).clamp(84.0, 190.0);
+                let step = w + ui.spacing().item_spacing.x;
+                let ctx = ui.ctx().clone();
+                let mut first_left = 0.0;
+                let mut draws = Vec::with_capacity(count);
+                let mut lifted = None;
                 for (i, t) in app.tabs.iter().enumerate() {
-                    let active = i == app.active;
-                    let title = t.title();
-                    let busy = matches!(t, Tab::Repo(r) if r.is_busy());
-                    let (slot, resp) = ui.allocate_exact_size(Vec2::new(w, STRIP_H), Sense::click());
-                    let rect = egui::Rect::from_min_max(slot.left_top() + Vec2::new(0.0, 5.0), slot.right_bottom());
-                    let fill = if active { pal.panel } else if resp.hovered() { pal.panel_alt.gamma_multiply(0.7) } else { pal.header };
-                    ui.painter().rect_filled(rect, CornerRadius { nw: 8, ne: 8, sw: 0, se: 0 }, fill);
-                    if active {
-                        ui.painter().line_segment([rect.left_top() + Vec2::new(8.0, 0.5), rect.right_top() + Vec2::new(-8.0, 0.5)], Stroke::new(2.0, pal.accent));
+                    let id = egui::Id::unique(("tab", t.key()));
+                    let (slot, _) = ui.allocate_exact_size(Vec2::new(w, STRIP_H), Sense::hover());
+                    if i == 0 {
+                        first_left = slot.left();
                     }
-                    let icon = match t {
-                        Tab::Welcome(_) => widgets::icon::PLUS,
-                        Tab::Repo(_) => widgets::icon::FOLDER,
-                    };
-                    ui.painter().text(rect.left_center() + Vec2::new(12.0, 0.0), Align2::LEFT_CENTER, icon, FontId::proportional(14.0), if active { pal.accent } else { pal.text_weak });
-                    let text_rect = egui::Rect::from_min_max(rect.left_top() + Vec2::new(32.0, 0.0), rect.right_bottom() - Vec2::new(26.0, 0.0));
-                    let font = if active { crate::theme::medium(13.0) } else { FontId::proportional(13.0) };
-                    let galley = ui.fonts_mut(|f| f.layout_no_wrap(title.clone(), font, if active { pal.text } else { pal.text_weak }));
-                    ui.painter().with_clip_rect(text_rect).galley(text_rect.left_center() - Vec2::new(0.0, galley.size().y / 2.0), galley, pal.text);
-                    let close_rect = egui::Rect::from_center_size(rect.right_center() - Vec2::new(14.0, 0.0), Vec2::splat(18.0));
-                    let close_resp = ui.interact(close_rect, ui.scope_id().with(("tabclose", i)), Sense::click());
-                    if busy {
-                        egui::Spinner::new().size(12.0).paint_at(ui, close_rect);
-                    } else if resp.hovered() || close_resp.hovered() || active {
-                        if close_resp.hovered() {
-                            ui.painter().circle_filled(close_rect.center(), 9.0, pal.hover.gamma_multiply(3.0));
+                    let resp = ui.interact(slot, id, Sense::click_and_drag());
+                    // drag a tab sideways to reorder: it follows the pointer, the others slide aside
+                    if resp.drag_started() {
+                        let grab = resp.interact_pointer_pos().map_or(w / 2.0, |p| p.x - slot.left());
+                        ctx.data_mut(|d| d.insert_temp(id.with("grab"), grab));
+                        select = Some(i);
+                    }
+                    let dragging = resp.dragged();
+                    let x = if dragging {
+                        let grab = ctx.data(|d| d.get_temp::<f32>(id.with("grab"))).unwrap_or(w / 2.0);
+                        let last = first_left + (count - 1) as f32 * step;
+                        let x = ctx.pointer_interact_pos().map_or(slot.left(), |p| (p.x - grab).clamp(first_left, last.max(first_left)));
+                        let target = (((x - first_left) / step).round().max(0.0) as usize).min(count - 1);
+                        if target != i {
+                            moved = Some((i, target));
                         }
-                        let c = if close_resp.hovered() { pal.text } else { pal.text_weak };
-                        ui.painter().text(close_rect.center(), Align2::CENTER_CENTER, widgets::icon::CROSS, FontId::proportional(13.0), c);
-                    }
+                        ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+                        ctx.animate_value_with_time(id.with("x"), x, 0.0)
+                    } else {
+                        ctx.animate_value_with_time(id.with("x"), slot.left(), 0.14)
+                    };
+                    let rect = egui::Rect::from_min_max(egui::pos2(x, slot.top() + 5.0), egui::pos2(x + w, slot.bottom()));
+                    let close_rect = egui::Rect::from_center_size(rect.right_center() - Vec2::new(14.0, 0.0), Vec2::splat(18.0));
+                    let close_resp = ui.interact(close_rect, id.with("close"), Sense::click());
                     if close_resp.clicked() || resp.middle_clicked() {
                         close = Some(i);
                     } else if resp.clicked() {
                         select = Some(i);
                     }
+                    let draw = TabDraw {
+                        rect,
+                        close_rect,
+                        title: t.title(),
+                        welcome: matches!(t, Tab::Welcome(_)),
+                        busy: matches!(t, Tab::Repo(r) if r.is_busy()),
+                        active: i == app.active,
+                        hovered: resp.hovered() && !dragging,
+                        close_hovered: close_resp.hovered(),
+                    };
                     if let Tab::Repo(r) = t {
-                        resp.on_hover_text(&r.path);
+                        if !dragging {
+                            resp.on_hover_text(&r.path);
+                        }
                     }
+                    if dragging {
+                        lifted = Some(draw);
+                    } else {
+                        draws.push(draw);
+                    }
+                }
+                // the dragged tab is painted last, above the others
+                for d in &draws {
+                    paint_tab(ui, pal, d, false);
+                }
+                if let Some(d) = &lifted {
+                    paint_tab(ui, pal, d, true);
                 }
                 if ui.add(egui::Button::new(RichText::new(widgets::icon::PLUS).size(16.0)).frame(false).min_size(Vec2::new(30.0, 28.0))).on_hover_text("New tab (Ctrl+T)").clicked() {
                     app.actions.push(Action::NewTab);
                 }
                 if let Some(i) = select {
                     app.active = i;
+                }
+                if let Some((from, to)) = moved {
+                    app.move_tab(from, to);
                 }
                 if let Some(i) = close {
                     app.actions.push(Action::CloseTab(i));
@@ -194,6 +227,49 @@ fn tab_strip(app: &mut FalconApp, ui: &mut Ui, pal: &Palette) {
                 });
             });
         });
+}
+
+/// What the tab strip paints for one tab.
+struct TabDraw {
+    rect: egui::Rect,
+    close_rect: egui::Rect,
+    title: String,
+    welcome: bool,
+    busy: bool,
+    active: bool,
+    hovered: bool,
+    close_hovered: bool,
+}
+
+fn paint_tab(ui: &Ui, pal: &Palette, d: &TabDraw, lifted: bool) {
+    let painter = ui.painter();
+    let rect = d.rect;
+    let radius = CornerRadius { nw: 8, ne: 8, sw: 0, se: 0 };
+    if lifted {
+        // soft shadow under the tab being dragged
+        painter.rect_filled(rect.translate(Vec2::new(0.0, 2.0)).expand(2.0), CornerRadius { nw: 10, ne: 10, sw: 0, se: 0 }, Color32::from_black_alpha(if pal.dark { 90 } else { 40 }));
+    }
+    let fill = if d.active || lifted { pal.panel } else if d.hovered { pal.panel_alt.gamma_multiply(0.7) } else { pal.header };
+    painter.rect_filled(rect, radius, fill);
+    if d.active || lifted {
+        painter.line_segment([rect.left_top() + Vec2::new(8.0, 0.5), rect.right_top() + Vec2::new(-8.0, 0.5)], Stroke::new(2.0, pal.accent));
+    }
+    let strong = d.active || lifted;
+    let icon = if d.welcome { widgets::icon::PLUS } else { widgets::icon::FOLDER };
+    painter.text(rect.left_center() + Vec2::new(12.0, 0.0), Align2::LEFT_CENTER, icon, FontId::proportional(14.0), if strong { pal.accent } else { pal.text_weak });
+    let text_rect = egui::Rect::from_min_max(rect.left_top() + Vec2::new(32.0, 0.0), rect.right_bottom() - Vec2::new(26.0, 0.0));
+    let font = if strong { crate::theme::medium(13.0) } else { FontId::proportional(13.0) };
+    let galley = painter.layout_no_wrap(d.title.clone(), font, if strong { pal.text } else { pal.text_weak });
+    painter.with_clip_rect(text_rect).galley(text_rect.left_center() - Vec2::new(0.0, galley.size().y / 2.0), galley, pal.text);
+    if d.busy {
+        egui::Spinner::new().size(12.0).paint_at(ui, d.close_rect);
+    } else if d.hovered || d.close_hovered || strong {
+        if d.close_hovered {
+            painter.circle_filled(d.close_rect.center(), 9.0, pal.hover.gamma_multiply(3.0));
+        }
+        let c = if d.close_hovered { pal.text } else { pal.text_weak };
+        painter.text(d.close_rect.center(), Align2::CENTER_CENTER, widgets::icon::CROSS, FontId::proportional(13.0), c);
+    }
 }
 
 fn repo_view(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx, global_busy: &[crate::tab::Busy]) {
