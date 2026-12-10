@@ -63,6 +63,9 @@ déploie toutes ses branches/tags pour pouvoir glisser celle que l'on veut.
   compteur de longueur, **amend**, Ctrl+Entrée pour commiter ; interrupteur **Push after commit** (mémorisé) qui
   pousse la branche juste après le commit vers son upstream (affiché à côté), ou ouvre le choix du remote si
   elle n'en a pas ; Ctrl+Maj+Entrée = commit + push ponctuel
+- **Édition directe d'un fichier** : clic droit › **Edit file** (premier choix du menu) sur un fichier modifié,
+  indexé ou en conflit, ou **Edit file (working copy)** sur un fichier d'un commit ; éditeur intégré avec
+  Ctrl+S pour enregistrer et Revert
 
 ### Diff
 - Modes **Hunk**, **Inline** (fichier complet) et **Split** (côte à côte), lignes complètes avec défilement horizontal

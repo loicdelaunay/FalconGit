@@ -86,6 +86,19 @@ fn file_row(ui: &mut Ui, f: &FileChange, selected: bool, cx: &Ctx, tree_depth: O
 fn file_context_menu(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx, f: &FileChange, at: Option<Oid>, staged: Option<bool>) {
     ui.set_min_width(220.0);
     let full = format!("{}/{}", tab.workdir(), f.path);
+    // edit the file of the working directory (also from a commit: its current version)
+    if std::path::Path::new(&full).is_file() {
+        let (label, tip) = if staged.is_some() {
+            ("Edit file", "Edit this file in FalconGit (Ctrl+S to save)")
+        } else {
+            ("Edit file (working copy)", "Edit the current version of this file in the working directory (Ctrl+S to save)")
+        };
+        if ui.button(RichText::new(format!("{} {label}", icon::PENCIL)).strong()).on_hover_text(tip).clicked() {
+            super::editor::open(tab, cx, f.path.clone());
+            ui.close();
+        }
+        ui.separator();
+    }
     match staged {
         Some(false) => {
             if ui.button("Stage file").clicked() {
@@ -152,10 +165,6 @@ fn file_context_menu(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx, f: &FileChang
     }
     if f.kind != ChangeKind::Deleted && ui.button(format!("{} Blame", icon::BLAME)).clicked() {
         super::blame_view::open_blame(tab, cx, f.path.clone(), at);
-        ui.close();
-    }
-    if staged.is_some() && f.kind != ChangeKind::Deleted && ui.button(format!("{} Edit file", icon::PENCIL)).clicked() {
-        super::editor::open(tab, cx, f.path.clone());
         ui.close();
     }
     if ui.button("Open in external editor").clicked() {
@@ -639,6 +648,12 @@ fn wip(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
                         let (ours, theirs) = side_names(ui, tab);
                         if ui.button("Open merge tool").clicked() {
                             super::merge_tool::open(tab, cx, p.clone());
+                            ui.close();
+                        }
+                        if std::path::Path::new(&format!("{}/{p}", tab.workdir())).is_file()
+                            && ui.button(format!("{} Edit file", icon::PENCIL)).on_hover_text("Edit the file with its conflict markers by hand (Ctrl+S to save)").clicked()
+                        {
+                            super::editor::open(tab, cx, p.clone());
                             ui.close();
                         }
                         if ui.button(format!("Take {ours}")).clicked() {
