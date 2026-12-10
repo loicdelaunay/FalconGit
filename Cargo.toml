@@ -1,6 +1,6 @@
 [package]
 name = "falcongit"
-version = "0.3.10"
+version = "0.3.11"
 edition = "2021"
 description = "FalconGit - a fast, native Git client written in Rust"
 license = "MIT"
