@@ -341,7 +341,7 @@ impl BitbucketServer {
         let host = account.effective_host();
         let scheme = if account.host.trim().starts_with("http://") { "http" } else { "https" };
         let web = format!("{scheme}://{host}");
-        let http = Http::new(&format!("{web}/rest/api/1.0")).bearer(&account.token);
+        let http = Http::new(&format!("{web}/rest/api/1.0")).insecure_tls(account.insecure_tls).bearer(&account.token);
         Self { http, web }
     }
 

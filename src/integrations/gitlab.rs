@@ -13,10 +13,12 @@ pub struct GitLab {
 
 impl GitLab {
     pub fn new(account: &Account) -> Self {
-        let host = account.effective_host();
-        let host = if host.is_empty() { "gitlab.com".to_string() } else { host };
-        let http = Http::new(&format!("https://{host}/api/v4")).secret(&account.token).header("PRIVATE-TOKEN", &account.token);
-        Self { http, web: format!("https://{host}") }
+        let web = if account.effective_host().is_empty() { "https://gitlab.com".to_string() } else { account.base_url() };
+        let http = Http::new(&format!("{web}/api/v4"))
+            .insecure_tls(account.insecure_tls)
+            .secret(&account.token)
+            .header("PRIVATE-TOKEN", &account.token);
+        Self { http, web }
     }
 
     fn project(r: &RepoRef) -> String {

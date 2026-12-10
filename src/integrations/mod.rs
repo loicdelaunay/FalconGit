@@ -9,6 +9,7 @@ pub mod github;
 pub mod gitlab;
 pub mod bitbucket;
 pub mod azure;
+pub mod gitea;
 pub mod jira;
 pub mod trello;
 
@@ -161,6 +162,7 @@ pub fn hosting(account: &Account) -> Option<Box<dyn Hosting>> {
         Provider::Bitbucket => Some(Box::new(bitbucket::BitbucketCloud::new(account))),
         Provider::BitbucketServer => Some(Box::new(bitbucket::BitbucketServer::new(account))),
         Provider::AzureDevOps => Some(Box::new(azure::Azure::new(account))),
+        Provider::Gitea => Some(Box::new(gitea::Gitea::new(account))),
         Provider::Jira | Provider::Trello => None,
     }
 }
@@ -201,8 +203,8 @@ pub fn match_remote(accounts: &[Account], url: &str) -> Option<(usize, RepoRef)>
         if a.provider.is_issue_tracker_only() {
             continue;
         }
-        let ah = a.effective_host().to_lowercase();
-        let ah_host = ah.split('/').next().unwrap_or_default().to_string();
+        // host alone: the account may give a port or a sub-path, remote URLs another port (SSH)
+        let ah_host = a.host_name();
         let matches = match a.provider {
             Provider::AzureDevOps => {
                 host_l == "dev.azure.com" || host_l == "ssh.dev.azure.com" || host_l.ends_with(".visualstudio.com")
@@ -253,6 +255,7 @@ pub fn match_remote(accounts: &[Account], url: &str) -> Option<(usize, RepoRef)>
                     name: segs[segs.len() - 1].clone(),
                 }
             }
+            // last two segments: also skips the sub-path of a server installed under one (Gitea...)
             _ => {
                 if segs.len() < 2 {
                     continue;
@@ -289,5 +292,21 @@ mod tests {
         let (i, r) = match_remote(&accounts, "https://git.corp.io/group/sub/repo.git").unwrap();
         assert_eq!(i, 2);
         assert_eq!(r.owner, "group/sub");
+    }
+
+    #[test]
+    fn gitea_remotes() {
+        let accounts = vec![acc(Provider::GitHub, ""), acc(Provider::Gitea, "http://git.corp.local:3000"), acc(Provider::Gitea, "https://intranet.corp/gitea")];
+        // https with the web port, ssh on another port, scp-like
+        for url in ["http://git.corp.local:3000/team/app.git", "ssh://git@git.corp.local:2222/team/app.git", "git@git.corp.local:team/app.git"] {
+            let (i, r) = match_remote(&accounts, url).unwrap();
+            assert_eq!(i, 1, "{url}");
+            assert_eq!(r.path(), "team/app", "{url}");
+        }
+        // server under a sub-path
+        let (i, r) = match_remote(&accounts, "https://intranet.corp/gitea/team/app.git").unwrap();
+        assert_eq!(i, 2);
+        assert_eq!(r.path(), "team/app");
+        assert!(match_remote(&accounts, "https://other.corp/team/app.git").is_none());
     }
 }

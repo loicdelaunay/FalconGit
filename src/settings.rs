@@ -210,16 +210,19 @@ pub enum Provider {
     AzureDevOps,
     Jira,
     Trello,
+    /// Gitea and Forgejo (self-hosted or Codeberg)
+    Gitea,
 }
 
 impl Provider {
-    pub const ALL: [Provider; 9] = [
+    pub const ALL: [Provider; 10] = [
         Provider::GitHub,
         Provider::GitHubEnterprise,
         Provider::GitLab,
         Provider::GitLabSelfHosted,
         Provider::Bitbucket,
         Provider::BitbucketServer,
+        Provider::Gitea,
         Provider::AzureDevOps,
         Provider::Jira,
         Provider::Trello,
@@ -235,12 +238,13 @@ impl Provider {
             Provider::AzureDevOps => "Azure DevOps",
             Provider::Jira => "Jira",
             Provider::Trello => "Trello",
+            Provider::Gitea => "Gitea / Forgejo",
         }
     }
     pub fn needs_host(&self) -> bool {
         matches!(
             self,
-            Provider::GitHubEnterprise | Provider::GitLabSelfHosted | Provider::BitbucketServer | Provider::Jira
+            Provider::GitHubEnterprise | Provider::GitLabSelfHosted | Provider::BitbucketServer | Provider::Jira | Provider::Gitea
         )
     }
     pub fn default_host(&self) -> &'static str {
@@ -267,6 +271,10 @@ impl Provider {
             Provider::AzureDevOps => "Organization name + Personal access token (Code: read & write, Work items: read & write)",
             Provider::Jira => "Jira Cloud: e-mail + API token. Jira Server/DC: leave e-mail empty and use a personal access token",
             Provider::Trello => "API key (in 'Username') + token",
+            Provider::Gitea => {
+                "Access token (Settings > Applications) with read & write on repository, issue and user. \
+                 Host: server address, with its port or sub-path if any (http:// for a server without HTTPS)"
+            }
         }
     }
 }
@@ -282,11 +290,20 @@ pub struct Account {
     pub token: String,
     /// display name returned by the provider after connecting
     pub display_name: String,
+    /// accept any TLS certificate for this server (self-signed, authority not installed)
+    pub insecure_tls: bool,
 }
 
 impl Default for Account {
     fn default() -> Self {
-        Self { provider: Provider::GitHub, host: String::new(), username: String::new(), token: String::new(), display_name: String::new() }
+        Self {
+            provider: Provider::GitHub,
+            host: String::new(),
+            username: String::new(),
+            token: String::new(),
+            display_name: String::new(),
+            insecure_tls: false,
+        }
     }
 }
 
@@ -302,6 +319,19 @@ impl Account {
                 .trim_end_matches('/')
                 .to_string()
         }
+    }
+
+    /// Server address with its scheme: https unless the host was entered with http://.
+    pub fn base_url(&self) -> String {
+        let scheme = if self.host.trim().starts_with("http://") { "http" } else { "https" };
+        format!("{scheme}://{}", self.effective_host())
+    }
+
+    /// Host name alone (no port, no sub-path), as found in remote URLs.
+    pub fn host_name(&self) -> String {
+        let h = self.effective_host();
+        let h = h.split('/').next().unwrap_or_default();
+        h.split(':').next().unwrap_or_default().to_lowercase()
     }
 }
 
@@ -567,8 +597,7 @@ impl Settings {
             if a.token.is_empty() {
                 continue;
             }
-            let host = a.effective_host();
-            let host = host.split('/').next().unwrap_or_default().to_string();
+            let host = a.host_name();
             let username = match a.provider {
                 Provider::GitHub | Provider::GitHubEnterprise => "x-access-token".to_string(),
                 Provider::GitLab | Provider::GitLabSelfHosted => "oauth2".to_string(),
@@ -577,6 +606,10 @@ impl Settings {
                 }
                 Provider::BitbucketServer => a.username.clone(),
                 Provider::AzureDevOps => "pat".to_string(),
+                // Gitea ignores the user name when the password is an access token
+                Provider::Gitea => {
+                    if a.display_name.is_empty() { "oauth2".to_string() } else { a.display_name.clone() }
+                }
                 _ => continue,
             };
             credentials.push(HostCredential { host: host.clone(), username, secret: a.token.clone() });
@@ -591,6 +624,7 @@ impl Settings {
             use_system_git: self.use_system_git,
             credentials,
             interactive: true,
+            insecure_hosts: self.accounts.iter().filter(|a| a.insecure_tls).map(|a| a.host_name()).collect(),
         }
     }
 

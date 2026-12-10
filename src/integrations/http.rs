@@ -59,22 +59,41 @@ pub struct Http {
 }
 
 impl Http {
-    pub fn new(base: &str) -> Self {
-        let config = ureq::Agent::config_builder()
+    fn agent(insecure: bool) -> ureq::Agent {
+        ureq::Agent::config_builder()
             .http_status_as_error(false)
             .timeout_global(Some(Duration::from_secs(30)))
             .proxy(ureq::Proxy::try_from_env())
-            // system trust store: works behind TLS-inspecting corporate proxies
-            .tls_config(ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build())
+            // system trust store: works behind TLS-inspecting corporate proxies and with
+            // company certificate authorities installed on the machine
+            .tls_config(
+                ureq::tls::TlsConfig::builder()
+                    .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+                    .disable_verification(insecure)
+                    .build(),
+            )
             .user_agent("FalconGit")
-            .build();
+            .build()
+            .into()
+    }
+
+    pub fn new(base: &str) -> Self {
         Self {
-            agent: config.into(),
+            agent: Self::agent(false),
             base: base.trim_end_matches('/').to_string(),
             headers: vec![("Accept".into(), "application/json".into())],
             query: Vec::new(),
             secrets: Vec::new(),
         }
+    }
+
+    /// Accepts any TLS certificate (self-signed servers whose authority is not installed):
+    /// only when the user enabled it for the account.
+    pub fn insecure_tls(mut self, on: bool) -> Self {
+        if on {
+            self.agent = Self::agent(true);
+        }
+        self
     }
 
     pub fn base(&self) -> &str {

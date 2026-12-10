@@ -18,7 +18,7 @@ impl Jira {
         let raw = account.host.trim();
         let scheme = if raw.starts_with("http://") { "http" } else { "https" };
         let base = format!("{scheme}://{}", account.effective_host());
-        let http = Http::new(&format!("{base}/rest/api/2"));
+        let http = Http::new(&format!("{base}/rest/api/2")).insecure_tls(account.insecure_tls);
         let http = if account.username.trim().is_empty() {
             http.bearer(&account.token)
         } else {

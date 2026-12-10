@@ -129,12 +129,21 @@ Génération de clé SSH ed25519 et **ajout de la clé publique à votre compte*
 | GitLab & GitLab Self-Managed | ✔ | ✔ (merge requests) | ✔ | ✔ |
 | Bitbucket Cloud | ✔ | ✔ | ✔ | ✔ |
 | Bitbucket Server / Data Center | ✔ | ✔ | — | ✔ |
+| Gitea & Forgejo (auto-hébergé, Codeberg) | ✔ | ✔ (liste, détail, statuts CI / Gitea Actions, reviews, commentaires, approbation, merge / squash / rebase, fermeture, création, brouillons `WIP:`) | ✔ | ✔ |
 | Azure DevOps | ✔ | ✔ | Work items | (page web) |
 | Jira (Cloud / Server) | — | — | ✔ (projets, commentaires, création, branche depuis issue) | — |
 | Trello | — | — | ✔ (tableaux, cartes) | — |
 
 Les jetons sont stockés localement (chiffrés avec DPAPI sous Windows, fichier `0600` ailleurs) et ne sont
 envoyés qu'au service configuré.
+
+**Serveurs internes (on-premise)** : l'adresse peut comporter un port et un sous-chemin
+(`git.corp.local:3000`, `intranet.corp/gitea`) ; `http://` est accepté pour un serveur sans HTTPS. Les
+dépôts sont reconnus quel que soit le port de leur remote (HTTPS ou SSH). Les certificats signés par une
+autorité installée sur le poste sont acceptés ; pour un certificat auto-signé, l'option *Accept a
+self-signed certificate* (Gitea, GitHub Enterprise, GitLab Self-Managed, Bitbucket Server, Jira) désactive la
+vérification pour ce serveur seulement (API et clone / fetch / push HTTPS ; avec l'option « git du système »,
+c'est la configuration de git qui s'applique).
 
 ### Mises à jour automatiques
 FalconGit consulte la dernière release GitHub du dépôt (`repository` de `Cargo.toml`) au démarrage,

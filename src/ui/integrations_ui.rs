@@ -1105,12 +1105,12 @@ pub fn prefs_page(app: &mut FalconApp, ui: &mut Ui, st: &mut PrefsInteg, pal: &P
     ui.add_space(8.0);
     let mut remove = None;
     let mut test: Option<usize> = None;
-    for (i, a) in app.settings.accounts.iter().enumerate() {
+    for (i, a) in app.settings.accounts.iter_mut().enumerate() {
         egui::Frame::group(ui.style()).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.label(RichText::new(a.provider.label()).strong());
-                ui.label(RichText::new(a.effective_host()).color(pal.text_weak));
+                ui.label(RichText::new(a.base_url()).color(pal.text_weak));
                 if !a.display_name.is_empty() {
                     ui.label(RichText::new(format!("{} connected as {}", icon::CHECK, a.display_name)).color(pal.success));
                 }
@@ -1123,6 +1123,9 @@ pub fn prefs_page(app: &mut FalconApp, ui: &mut Ui, st: &mut PrefsInteg, pal: &P
                     }
                 });
             });
+            if a.provider.needs_host() {
+                insecure_tls_checkbox(ui, a, pal);
+            }
         });
     }
     if let Some(i) = remove {
@@ -1152,7 +1155,12 @@ pub fn prefs_page(app: &mut FalconApp, ui: &mut Ui, st: &mut PrefsInteg, pal: &P
                 egui::Grid::new("newacc").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
                     if a.provider.needs_host() {
                         ui.label(if a.provider == Provider::Jira { "Base URL" } else { "Host" });
-                        ui.add(egui::TextEdit::singleline(&mut a.host).hint_text(if a.provider == Provider::Jira { "https://yourcompany.atlassian.net" } else { "git.mycompany.com" }).desired_width(300.0));
+                        let hint = match a.provider {
+                            Provider::Jira => "https://yourcompany.atlassian.net",
+                            Provider::Gitea => "git.mycompany.local:3000",
+                            _ => "git.mycompany.com",
+                        };
+                        ui.add(egui::TextEdit::singleline(&mut a.host).hint_text(hint).desired_width(300.0));
                         ui.end_row();
                     }
                     let user_label = match a.provider {
@@ -1172,6 +1180,9 @@ pub fn prefs_page(app: &mut FalconApp, ui: &mut Ui, st: &mut PrefsInteg, pal: &P
                     ui.add(egui::TextEdit::singleline(&mut a.token).password(true).desired_width(300.0));
                     ui.end_row();
                 });
+                if a.provider.needs_host() {
+                    insecure_tls_checkbox(ui, a, pal);
+                }
                 ui.horizontal(|ui| {
                     if ui.add_enabled(!a.token.trim().is_empty() && (!a.provider.needs_host() || !a.host.trim().is_empty()), egui::Button::new("Connect")).clicked() {
                         done = Some(true);
@@ -1211,8 +1222,21 @@ fn token_url(a: &Account) -> Option<String> {
         Provider::AzureDevOps if !a.username.is_empty() => format!("https://dev.azure.com/{}/_usersSettings/tokens", a.username),
         Provider::Jira => "https://id.atlassian.com/manage-profile/security/api-tokens".into(),
         Provider::Trello => "https://trello.com/power-ups/admin".into(),
+        Provider::Gitea if !a.host.trim().is_empty() => format!("{}/user/settings/applications", a.base_url()),
         _ => return None,
     })
+}
+
+/// Per-account switch for servers with a self-signed certificate.
+fn insecure_tls_checkbox(ui: &mut Ui, a: &mut Account, pal: &Palette) {
+    if a.base_url().starts_with("http://") {
+        return;
+    }
+    ui.checkbox(&mut a.insecure_tls, "Accept a self-signed certificate")
+        .on_hover_text("For a server whose certificate is not signed by an authority installed on this computer. FalconGit then stops checking this server's certificate (API and clone / fetch / push over HTTPS). Prefer installing your company's root certificate.");
+    if a.insecure_tls {
+        ui.label(RichText::new(format!("{} The certificate of {} is not checked", icon::WARN, a.host_name())).size(11.0).color(pal.warn));
+    }
 }
 
 fn test_account(app: &mut FalconApp, i: usize) {

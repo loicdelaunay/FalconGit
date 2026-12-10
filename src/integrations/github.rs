@@ -18,9 +18,11 @@ impl GitHub {
         let (api, web) = if account.provider == Provider::GitHub || host == "github.com" || host == "api.github.com" {
             ("https://api.github.com".to_string(), "https://github.com".to_string())
         } else {
-            (format!("https://{host}/api/v3"), format!("https://{host}"))
+            let web = account.base_url();
+            (format!("{web}/api/v3"), web)
         };
         let http = Http::new(&api)
+            .insecure_tls(account.insecure_tls)
             .bearer(&account.token)
             .header("Accept", "application/vnd.github+json")
             .header("X-GitHub-Api-Version", "2022-11-28");

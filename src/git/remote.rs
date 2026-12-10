@@ -61,6 +61,8 @@ pub struct NetConfig {
     pub credentials: Vec<HostCredential>,
     /// false for background operations: never prompt the user
     pub interactive: bool,
+    /// servers whose TLS certificate is accepted without verification (self-signed, chosen by the user)
+    pub insecure_hosts: Vec<String>,
 }
 
 pub fn home_dir() -> PathBuf {
@@ -234,7 +236,11 @@ fn callbacks<'a>(
         }
         Err(git2::Error::from_str("No supported authentication method"))
     });
+    let insecure_hosts = cfg.insecure_hosts.clone();
     cb.certificate_check(move |cert, host| {
+        if cert.as_x509().is_some() && insecure_hosts.iter().any(|h| h.eq_ignore_ascii_case(host)) {
+            return Ok(git2::CertificateCheckStatus::CertificateOk);
+        }
         if let Some(hk) = cert.as_hostkey() {
             if let (Some(raw), Some(t)) = (hk.hostkey(), hk.hostkey_type()) {
                 let fp = hk
