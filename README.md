@@ -90,6 +90,24 @@ déploie toutes ses branches/tags pour pouvoir glisser celle que l'on veut.
 - Fins de ligne affichées (pastilles `CRLF` / `LF`), espaces et tabulations visibles (`·` / `→`) quand seuls
   eux changent, bandeau « File mode changed 100644 → 100755 » avec un bouton pour poser `core.fileMode = false`
 
+### Comparaison d'images et de vidéos
+Une image ou une vidéo modifiée s'ouvre en comparaison visuelle au lieu du diff texte (working copy,
+index, commit, pull request) :
+- **Côte à côte**, **Balayage** (*Swipe* : un séparateur à glisser montre l'ancienne version à gauche et la
+  nouvelle à droite), **Fondu** (*Onion skin* : opacité réglable de la nouvelle version) et **Différence**
+  (pixels modifiés en couleur sur une copie atténuée, avec une **tolérance** réglable pour ignorer le bruit de
+  compression).
+- Les zones modifiées sont **encadrées** dans toutes les vues ; pourcentage et nombre de pixels changés,
+  zone englobante, écart maximal, changement de dimensions signalé.
+- Zoom à la molette (autour du pointeur), déplacement à la souris, double-clic : ajuster / 1:1 ; fond
+  damier, sombre ou clair pour la transparence ; **couleur du pixel survolé** dans les deux versions.
+- Formats : PNG, JPEG, GIF, BMP, WebP, ICO, TIFF, TGA, QOI, PNM. Les fichiers **Git LFS** sont lus depuis le
+  stockage LFS local (un objet non téléchargé est signalé).
+- **Vidéos** (MP4, MOV, WebM, MKV, AVI…) : propriétés comparées (durée, résolution, images/s, codec, débit,
+  audio), images comparées à n'importe quel instant (barre de temps, image par image) avec les mêmes vues,
+  et **analyse** des deux vidéos qui montre sur la barre de temps où elles diffèrent (clic pour s'y rendre).
+  Utilise le `ffmpeg` / `ffprobe` installé sur le poste (PATH, ou chemin dans Préférences → Advanced).
+
 ### Opérations Git
 Checkout (branches, branches distantes avec suivi, commits, tags), créer / renommer / supprimer des
 branches (y compris sur le remote), upstream, fast-forward, **merge** (ff / no-ff / ff-only),

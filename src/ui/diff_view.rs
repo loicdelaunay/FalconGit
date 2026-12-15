@@ -51,8 +51,11 @@ enum Act {
 pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
     let pal = cx.pal;
     let mut act: Option<Act> = None;
+    let (tab_id, repo_path) = (tab.id, tab.path.clone());
     let CenterView::Diff(d) = &mut tab.view else { return };
     let wip = matches!(d.source, DiffSource::Unstaged | DiffSource::Staged);
+    // images and videos are compared visually
+    let media = crate::git::media::media_kind(&d.path).is_some();
     let panel = ui.max_rect();
 
     // ------------------------------------------------------------ header
@@ -67,7 +70,7 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
                     path = format!("{o} → {path}");
                 }
                 ui.add(egui::Label::new(RichText::new(path).strong()).truncate()).on_hover_text(&d.path);
-                if let Some(f) = &d.file {
+                if let Some(f) = d.file.as_ref().filter(|_| !media) {
                     ui.label(RichText::new(format!("+{}", f.additions)).color(pal.success).size(11.5));
                     ui.label(RichText::new(format!("-{}", f.deletions)).color(pal.error).size(11.5));
                     if wip && !f.lossy && !f.ws_ignored && !f.hunks.is_empty() {
@@ -89,14 +92,14 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
                 if ui.button(icon::CROSS).on_hover_text("Close (Esc)").clicked() {
                     act = Some(Act::Close);
                 }
-                if super::detail::ignore_ws_toggle(ui, cx, 0, compact) {
+                if !media && super::detail::ignore_ws_toggle(ui, cx, 0, compact) {
                     act = Some(Act::ToggleWs);
                 }
                 let mut mode = d.mode;
-                if widgets::segmented(ui, &mut mode, &[(DiffMode::Hunk, icon::LOG, "Hunk"), (DiffMode::Inline, icon::FILE, "Inline"), (DiffMode::Split, icon::TUNE, "Split")], &pal) {
+                if !media && widgets::segmented(ui, &mut mode, &[(DiffMode::Hunk, icon::LOG, "Hunk"), (DiffMode::Inline, icon::FILE, "Inline"), (DiffMode::Split, icon::TUNE, "Split")], &pal) {
                     act = Some(Act::Mode(mode));
                 }
-                if d.mode == DiffMode::Split {
+                if !media && d.mode == DiffMode::Split {
                     let linked = cx.settings.split_scroll_linked;
                     let tip = if linked {
                         "Horizontal scrolling is linked: both sides scroll together (click to scroll each side on its own)"
@@ -108,10 +111,10 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
                         act = Some(Act::ToggleSplitLink);
                     }
                 }
-                if ui.button(format!("{} Blame", icon::BLAME)).clicked() {
+                if !media && ui.button(format!("{} Blame", icon::BLAME)).clicked() {
                     act = Some(Act::Blame);
                 }
-                if wip && ui.button(format!("{} Edit", icon::PENCIL)).on_hover_text("Edit this file").clicked() {
+                if wip && !media && ui.button(format!("{} Edit", icon::PENCIL)).on_hover_text("Edit this file").clicked() {
                     act = Some(Act::Edit);
                 }
                 if ui.button(format!("{} History", icon::HISTORY)).clicked() {
@@ -132,7 +135,9 @@ pub fn show(tab: &mut RepoTab, ui: &mut Ui, cx: &mut Ctx) {
     ui.separator();
 
     // ------------------------------------------------------------ body
-    if let Some(e) = &d.error {
+    if media && super::media_view::show(d, ui, cx, tab_id, &repo_path) {
+        // shown by the media view
+    } else if let Some(e) = &d.error {
         ui.label(RichText::new(e).color(pal.error));
     } else if let Some(f) = d.file.as_ref() {
         if f.binary {

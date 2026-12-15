@@ -831,6 +831,8 @@ impl eframe::App for FalconApp {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        // temporary copies of compared videos
+        crate::media::clean_temp();
         self.sync_open_tabs();
         self.settings.save();
     }

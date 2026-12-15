@@ -21,6 +21,25 @@ pub enum DiffMode {
     Split,
 }
 
+/// How two versions of an image (or video frame) are shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum MediaCompare {
+    #[default]
+    SideBySide,
+    Swipe,
+    Onion,
+    Difference,
+}
+
+/// Background behind images (shows through transparent pixels).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum MediaBackdrop {
+    #[default]
+    Checker,
+    Dark,
+    Light,
+}
+
 /// Glyph outline grid-fitting.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum Hinting {
@@ -424,6 +443,13 @@ pub struct Settings {
     pub split_scroll_linked: bool,
     /// push the branch right after a commit (toggle in the commit panel)
     pub push_after_commit: bool,
+    /// image / video comparison: view, background, changed areas outlined, tolerance (0-255)
+    pub media_compare: MediaCompare,
+    pub media_backdrop: MediaBackdrop,
+    pub media_highlight: bool,
+    pub media_tolerance: u8,
+    /// ffmpeg used to compare videos (empty: found on the PATH)
+    pub ffmpeg_path: String,
     pub render: RenderSettings,
     pub view_all_files: bool,
     pub detail_open: bool,
@@ -496,6 +522,11 @@ impl Default for Settings {
             file_tree_view: true,
             ignore_whitespace: false,
             split_scroll_linked: true,
+            media_compare: MediaCompare::SideBySide,
+            media_backdrop: MediaBackdrop::Checker,
+            media_highlight: true,
+            media_tolerance: 8,
+            ffmpeg_path: String::new(),
             push_after_commit: false,
             render: RenderSettings::default(),
             view_all_files: false,

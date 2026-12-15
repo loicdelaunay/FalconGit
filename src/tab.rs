@@ -45,6 +45,8 @@ pub struct DiffState {
     pub applying: bool,
     /// line selection by dragging over the line numbers
     pub drag_select: bool,
+    /// visual comparison of an image or a video
+    pub media: Option<Box<crate::ui::media_view::MediaState>>,
 }
 
 pub struct BlameState {
@@ -618,6 +620,7 @@ impl RepoTab {
             split_x: [0.0; 2],
             applying: false,
             drag_select: false,
+            media: None,
         }));
         self.load_diff(settings, jobs);
     }

@@ -1,6 +1,7 @@
 //! Preferences window.
 
-use crate::app::FalconApp;
+use super::widgets;
+use crate::app::{Action, FalconApp};
 use crate::settings::{DateStyle, DiffMode, Profile, ThemeChoice};
 use crate::theme::Palette;
 use egui::{RichText, Ui};
@@ -808,5 +809,40 @@ fn advanced_page(app: &mut FalconApp, ui: &mut Ui, st: &mut PrefsState, pal: &Pa
             (r.gpu, r.hw_accel, r.vsync, r.dithering) = (d.gpu, d.hw_accel, d.vsync, d.dithering);
         }
         restart_banner(app, ui, &started, pal);
+    });
+
+    ui.add_space(14.0);
+    ui.label(RichText::new("Video comparison").font(crate::theme::medium(14.5)));
+    ui.label(RichText::new("Videos are compared frame by frame with the ffmpeg installed on this computer (not bundled with FalconGit). Images need nothing.").size(11.5).color(pal.text_weak));
+    egui::Grid::new("ffmpeg_grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+        ui.label("ffmpeg");
+        ui.horizontal(|ui| {
+            ui.add(egui::TextEdit::singleline(&mut app.settings.ffmpeg_path).hint_text("found on the PATH").desired_width(320.0));
+            if ui.button("Browse…").clicked() {
+                if let Some(p) = rfd::FileDialog::new().set_title("ffmpeg").pick_file() {
+                    app.settings.ffmpeg_path = p.to_string_lossy().to_string();
+                }
+            }
+        });
+        ui.end_row();
+        ui.label("");
+        match crate::media::find_ffmpeg(&app.settings.ffmpeg_path) {
+            Some(p) => {
+                let (t, c) = match crate::media::find_ffprobe(&p) {
+                    Some(_) => (format!("{} Using {}", widgets::icon::CHECK, p.display()), pal.success),
+                    None => (format!("{} Using {} (ffprobe not found: no video properties)", widgets::icon::WARN, p.display()), pal.warn),
+                };
+                ui.label(RichText::new(t).size(11.5).color(c));
+            }
+            None => {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(format!("{} ffmpeg not found", widgets::icon::WARN)).size(11.5).color(pal.warn));
+                    if ui.link("Download ffmpeg").clicked() {
+                        app.actions.push(Action::OpenUrl("https://ffmpeg.org/download.html".into()));
+                    }
+                });
+            }
+        }
+        ui.end_row();
     });
 }

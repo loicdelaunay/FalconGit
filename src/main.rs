@@ -8,6 +8,7 @@ mod git;
 #[allow(dead_code)]
 mod integrations;
 mod jobs;
+mod media;
 mod mcp;
 mod gpu;
 mod native_text;

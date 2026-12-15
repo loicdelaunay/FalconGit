@@ -4,6 +4,7 @@ pub mod credhelper;
 pub mod diff;
 pub mod graph;
 pub mod history;
+pub mod media;
 pub mod model;
 pub mod ops;
 pub mod remote;

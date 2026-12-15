@@ -5,6 +5,7 @@ pub mod diff_view;
 pub mod editor;
 pub mod graph_view;
 pub mod integrations_ui;
+pub mod media_view;
 pub mod menus;
 pub mod merge_tool;
 pub mod palette;
