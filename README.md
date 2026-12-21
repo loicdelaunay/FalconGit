@@ -257,6 +257,14 @@ fenêtre). Palette de commandes floue (**Ctrl+P** : commandes, branches, fichier
 (ConPTY sous Windows), thèmes sombre / clair / système, zoom, préférences complètes, raccourcis clavier,
 outils externes (éditeur, diff, merge, terminal), journal d'activité, notifications.
 
+### Stabilité
+- Une erreur interne dans une tâche de fond est interceptée et affichée, l'application continue. Les erreurs sont
+  notées dans `crash.log` (dossier de configuration), et un plantage est signalé au démarrage suivant.
+- Réglages : une valeur illisible (écrite par une version plus récente, par exemple) ne réinitialise que son entrée ;
+  le fichier d'origine est conservé sous `settings.unreadable.json`.
+- Au repos, la fenêtre n'est pas redessinée ; les fichiers ignorés par Git (sorties de compilation…) ne déclenchent
+  aucun rafraîchissement. `FALCONGIT_DEBUG_REPAINT=1` affiche la cause de chaque image dessinée.
+
 ## Raccourcis principaux
 
 | Raccourci | Action |

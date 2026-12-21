@@ -3,6 +3,7 @@
 
 mod app;
 mod avatars;
+mod crash;
 #[allow(dead_code)]
 mod git;
 #[allow(dead_code)]
@@ -91,6 +92,7 @@ fn main() -> eframe::Result<()> {
     }
     updater::cleanup_previous();
     let render = startup_render_settings();
+    crash::install();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("FalconGit")

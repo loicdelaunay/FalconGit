@@ -41,7 +41,7 @@ git2 = { version = "0.21", default-features = false, features = ["vendored-opens
 opt-level = 3
 lto = "fat"
 codegen-units = 1
-panic = "abort"
+# unwinding: a panic in a background job is caught and reported, the app keeps running
 strip = true
 
 [profile.dev]

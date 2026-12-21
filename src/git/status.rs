@@ -4,6 +4,18 @@ use super::model::*;
 use anyhow::Result;
 use git2::{Repository, Status, StatusOptions};
 
+/// A file (absolute path under `root`, the working directory) that git ignores and does
+/// not track: its changes never show in the status. Tracked files matching an ignore rule do.
+pub fn is_untracked_ignored(repo: &Repository, root: &std::path::Path, path: &std::path::Path) -> bool {
+    let Ok(rel) = path.strip_prefix(root) else { return false };
+    if rel.as_os_str().is_empty() || !repo.is_path_ignored(rel).unwrap_or(false) {
+        return false;
+    }
+    let Ok(mut index) = repo.index() else { return false };
+    let _ = index.read(false);
+    index.get_path(rel, 0).is_none()
+}
+
 pub fn load_status(repo: &Repository) -> Result<WorkStatus> {
     if repo.is_bare() {
         return Ok(WorkStatus::default());
@@ -225,4 +237,37 @@ pub fn ignore_pattern(repo: &Repository, pattern: &str) -> Result<()> {
     content.push('\n');
     std::fs::write(path, content)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ignored_files_do_not_count_unless_tracked() {
+        let dir = std::env::temp_dir().join(format!("fg-ignored-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let repo = Repository::init(&dir).unwrap();
+        std::fs::create_dir_all(dir.join("build/deep")).unwrap();
+        for f in ["build/deep/a.o", "keep.log", "other.log", "src.txt"] {
+            std::fs::write(dir.join(f), "x").unwrap();
+        }
+        // keep.log is tracked although it matches a rule added later
+        let mut index = repo.index().unwrap();
+        index.add_path(std::path::Path::new("keep.log")).unwrap();
+        index.write().unwrap();
+        std::fs::write(dir.join(".gitignore"), "build/\n*.log\n").unwrap();
+        let ignored = |f: &str| is_untracked_ignored(&repo, &dir, &dir.join(f));
+        assert!(ignored("build/deep/a.o"));
+        assert!(ignored("other.log"));
+        assert!(!ignored("keep.log"));
+        assert!(!ignored("src.txt"));
+        assert!(!ignored(".gitignore"));
+        assert!(!is_untracked_ignored(&repo, &dir, &dir));
+        assert!(!is_untracked_ignored(&repo, &dir, std::path::Path::new("/elsewhere/other.log")));
+        // the rules are read again when they change
+        std::fs::write(dir.join(".gitignore"), "build/\n# no more log rule\n").unwrap();
+        assert!(!ignored("other.log"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

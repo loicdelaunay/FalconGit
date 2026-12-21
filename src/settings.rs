@@ -554,6 +554,36 @@ pub fn config_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(".falcongit"))
 }
 
+/// What could not be read from the settings file, to tell the user at start.
+pub static LOAD_WARNING: parking_lot::Mutex<Option<String>> = parking_lot::Mutex::new(None);
+
+/// Reads the settings, keeping everything readable: a value unknown to this version (written
+/// by a newer one) only resets its own entry, not the accounts, tabs and the rest. The second
+/// value lists the entries lost (empty: the whole file), None when all was read.
+fn parse_settings(s: &str) -> (Settings, Option<Vec<String>>) {
+    use serde_json::Value;
+    if let Ok(st) = serde_json::from_str(s) {
+        return (st, None);
+    }
+    let Ok(Value::Object(all)) = serde_json::from_str::<Value>(s) else { return (Settings::default(), Some(Vec::new())) };
+    let reads = |key: &str, v: Value| serde_json::from_value::<Settings>(Value::Object([(key.to_string(), v)].into_iter().collect())).is_ok();
+    let mut good = serde_json::Map::new();
+    let mut lost = Vec::new();
+    for (key, v) in all {
+        if reads(&key, v.clone()) {
+            good.insert(key, v);
+            continue;
+        }
+        lost.push(key.clone());
+        // a list (accounts, profiles...) only loses its unreadable items
+        if let Value::Array(items) = v {
+            let items: Vec<Value> = items.into_iter().filter(|i| reads(&key, Value::Array(vec![i.clone()]))).collect();
+            good.insert(key, Value::Array(items));
+        }
+    }
+    (serde_json::from_value(Value::Object(good)).unwrap_or_default(), Some(lost))
+}
+
 fn settings_path() -> PathBuf {
     config_dir().join("settings.json")
 }
@@ -563,7 +593,15 @@ impl Settings {
         let p = settings_path();
         match std::fs::read_to_string(&p) {
             Ok(s) => {
-                let mut st: Settings = serde_json::from_str(&s).unwrap_or_default();
+                let (mut st, lost) = parse_settings(&s);
+                if let Some(lost) = lost {
+                    // never overwrite what could not be read: the next save would erase it
+                    let copy = p.with_file_name("settings.unreadable.json");
+                    let kept = std::fs::copy(&p, &copy).is_ok();
+                    let what = if lost.is_empty() { "settings.json could not be read: default settings are used.".to_string() } else { format!("Some settings could not be read and were reset: {}.", lost.join(", ")) };
+                    let note = if kept { format!("{what} The original file is kept as {}", copy.display()) } else { what };
+                    *LOAD_WARNING.lock() = Some(note);
+                }
                 crate::secrets::decrypt_settings(&mut st);
                 if st.profiles.is_empty() {
                     st.profiles.push(Profile { name: "Default".into(), ..Default::default() });
@@ -679,5 +717,36 @@ impl Settings {
             program: self.signing.program.clone(),
             key: self.signing.key.clone(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unreadable_values_do_not_reset_everything() {
+        let mut st = Settings { open_tabs: vec!["/a".into(), "/b".into()], ..Default::default() };
+        st.accounts.push(Account { provider: Provider::GitHub, token: "t1".into(), ..Default::default() });
+        st.accounts.push(Account { provider: Provider::Gitea, token: "t2".into(), ..Default::default() });
+        let good = serde_json::to_string(&st).unwrap();
+        let (back, lost) = parse_settings(&good);
+        assert!(back == st && lost.is_none());
+
+        // a provider and a mode written by a newer version
+        let newer = good.replace("\"Gitea\"", "\"SomethingNew\"").replace("\"SideBySide\"", "\"Hologram\"");
+        assert_ne!(newer, good);
+        let (back, lost) = parse_settings(&newer);
+        assert_eq!(back.open_tabs, st.open_tabs);
+        assert_eq!(back.accounts.len(), 1);
+        assert_eq!(back.accounts[0].token, "t1");
+        let mut lost = lost.unwrap();
+        lost.sort();
+        assert_eq!(lost, ["accounts", "media_compare"]);
+
+        // truncated file: defaults, and the loss is reported
+        let (back, lost) = parse_settings(&good[..good.len() / 2]);
+        assert!(back == Settings::default());
+        assert_eq!(lost, Some(Vec::new()));
     }
 }

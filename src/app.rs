@@ -115,6 +115,8 @@ pub struct FalconApp {
     /// GPU options the window was created with (changes need a restart)
     pub started_render: crate::settings::RenderSettings,
     first_frame_done: bool,
+    /// window title last sent to the system
+    window_title_sent: String,
     pub last_save_check: Instant,
     pub git_cli: bool,
     pub integ_cache: ui::integrations_ui::GlobalIntegrations,
@@ -162,6 +164,7 @@ impl FalconApp {
             gpu_in_use: cc.gl.as_deref().map(crate::gpu::current),
             applied_render,
             first_frame_done: false,
+            window_title_sent: String::new(),
             last_save_check: Instant::now(),
             git_cli: git::cli::git_available(),
             integ_cache: Default::default(),
@@ -170,6 +173,12 @@ impl FalconApp {
         // restore tabs; a path given on the command line opens too
         for w in font_warnings {
             app.toasts.error(w);
+        }
+        if let Some(w) = crate::settings::LOAD_WARNING.lock().take() {
+            app.toasts.error(w);
+        }
+        if let Some(c) = crate::crash::take_pending() {
+            app.toasts.error(format!("FalconGit closed unexpectedly last time: {c}. Details in {}", crate::crash::log_path().display()));
         }
         if crate::RENDER_RESET.load(std::sync::atomic::Ordering::Relaxed) {
             app.toasts.error("The last start failed with the chosen GPU options (graphics card / multisampling / hardware acceleration): they were reset to their defaults.");
@@ -761,6 +770,14 @@ fn make_watcher(jobs: &Jobs, tab: u64, path: &str) -> Option<notify::Recommended
     use notify::{RecursiveMode, Watcher};
     let tx = jobs.sender();
     let ctx = jobs.ctx().clone();
+    // files ignored by git (build output, dependencies...) never matter: a build writing
+    // thousands of them must not refresh the status nor redraw the window
+    let repo = parking_lot::Mutex::new(git::repo::open(path).ok());
+    let root = std::path::PathBuf::from(path);
+    // a request covers the events that follow it closely: the refresh it schedules (400 ms
+    // later for files, 250 ms for the .git folder) reads the repository after them
+    const BURST: [Duration; 2] = [Duration::from_millis(250), Duration::from_millis(120)];
+    let last_sent: parking_lot::Mutex<[Option<Instant>; 2]> = parking_lot::Mutex::new([None; 2]);
     let mut w = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
         let Ok(ev) = res else { return };
         if matches!(ev.kind, notify::EventKind::Access(_)) {
@@ -781,13 +798,21 @@ fn make_watcher(jobs: &Jobs, tab: u64, path: &str) -> Option<notify::Recommended
                     git_dir = true;
                     relevant = true;
                 }
-            } else if s.ends_with("/.git") {
+            } else if s.ends_with("/.git") || repo.lock().as_ref().is_some_and(|r| git::status::is_untracked_ignored(r, &root, p)) {
                 continue;
             } else {
                 relevant = true;
             }
         }
         if relevant {
+            let now = Instant::now();
+            let mut last = last_sent.lock();
+            let slot = &mut last[git_dir as usize];
+            if slot.is_some_and(|t| now.duration_since(t) < BURST[git_dir as usize]) {
+                return;
+            }
+            *slot = Some(now);
+            drop(last);
             let _ = tx.send(Msg::FsEvent { tab, git_dir });
             ctx.request_repaint();
         }
@@ -799,6 +824,10 @@ fn make_watcher(jobs: &Jobs, tab: u64, path: &str) -> Option<notify::Recommended
 
 impl eframe::App for FalconApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // FALCONGIT_DEBUG_REPAINT=1: prints why each frame was drawn (idle CPU diagnosis)
+        if std::env::var_os("FALCONGIT_DEBUG_REPAINT").is_some() {
+            eprintln!("frame {}: {:?}", ctx.cumulative_frame_nr(), ctx.repaint_causes());
+        }
         self.pump_messages();
         self.apply_theme(ctx);
         self.apply_render_settings(ctx);
@@ -817,8 +846,12 @@ impl eframe::App for FalconApp {
         ui::shell::edge_resize(&ctx);
         crate::avatars::set_enabled(self.settings.gravatar);
         self.shortcuts(&ctx);
+        // only when it changes: every viewport command asks for another frame
         let title = self.window_title();
-        ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
+        if self.window_title_sent != title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.window_title_sent = title;
+        }
         let pal = self.palette(&ctx);
         ui::shell::show(self, ui, &pal);
         self.auth_dialog(&ctx);

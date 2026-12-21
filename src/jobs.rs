@@ -5,6 +5,10 @@ use crate::app::FalconApp;
 use crossbeam_channel::{unbounded, Receiver, Sender};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+// a panic in a job is caught below: with `panic = "abort"` it would close the application
+#[cfg(panic = "abort")]
+compile_error!("background jobs rely on unwinding: do not set panic = \"abort\"");
+
 pub type Apply = Box<dyn FnOnce(&mut FalconApp) + Send>;
 
 pub enum Msg {
